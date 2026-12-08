@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import mujoco
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_DIR))
@@ -20,6 +21,7 @@ from booster_deploy.types.hand_retarget_types import HandRetargetFrameNs
 from booster_deploy.types import RetargetFrame
 from booster_deploy.utils.project_path import resolve_project_path
 from booster_deploy.visualization import add_viewer_backend_args, create_retargeting_viewer
+from booster_deploy.visualization.body_qpos import is_revo2_model, t2_body_qpos
 from booster_deploy.visualization.revo2_combined_qpos import (
     DEFAULT_T2_REVO2_XML_PATH,
     LatestHandFrameSelector,
@@ -51,9 +53,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--with-hands",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Use the T2+Revo2 XML and embedded/independent hand commands; missing hands use a closed pose.",
+        default=os.environ.get("BOOSTER_HAND_MODEL", "on").strip().lower() != "off",
+        help="Show the selected Revo2/EG2 model; --no-with-hands uses the body model.",
     )
+    parser.add_argument("--hand-type", choices=("revo2", "eg2"), default=os.environ.get("BOOSTER_HAND_TYPE", "revo2").strip().lower())
     parser.add_argument(
         "--hand-host",
         default=os.environ.get("BOOSTER_HAND_RETARGET_HOST"),
@@ -139,6 +142,7 @@ def reference_to_retarget_frame(
     *,
     qpos_mapper: Revo2CombinedQposMapper | None = None,
     hand_frame: HandRetargetFrameNs | None = None,
+    model: mujoco.MjModel | None = None,
 ) -> RetargetFrame:
 
     qpos = np.concatenate(
@@ -154,6 +158,8 @@ def reference_to_retarget_frame(
             qpos,
             frame.hand_frame if hand_frame is None else hand_frame,
         )
+    elif model is not None:
+        qpos = t2_body_qpos(model, qpos)
     return RetargetFrame.from_qpos(
         qpos,
         robot_name=("t2_revo2" if qpos_mapper is not None else frame.robot_name),
@@ -162,7 +168,7 @@ def reference_to_retarget_frame(
         seq=frame.sample_idx,
         joint_vel=(
             None
-            if qpos_mapper is not None
+            if qpos_mapper is not None or (model is not None and model.nq != 38)
             else np.asarray(frame.joint_vel, dtype=np.float64)
         ),
     )
@@ -195,7 +201,7 @@ def main() -> None:
 
     args = parse_args()
     try:
-        body_xml_path = str(resolve_project_path(ROBOT_XML_DICT[args.robot_name]))
+        body_xml_path = str(PROJECT_DIR / "booster_deploy/assets/t2/t2_31dof_fc.xml") if args.robot_name == "t2" else str(resolve_project_path(ROBOT_XML_DICT[args.robot_name]))
     except KeyError as exc:
         raise KeyError(
             f"No default robot XML found for robot_name={args.robot_name!r}"
@@ -208,23 +214,25 @@ def main() -> None:
                     "--with-hands currently has a default combined XML only for "
                     f"robot_name='t2', got {args.robot_name!r}; pass --no-with-hands"
                 )
-            xml_path = str(DEFAULT_T2_REVO2_XML_PATH)
+            xml_path = str(DEFAULT_T2_REVO2_XML_PATH if args.hand_type == "revo2"
+                           else Path(body_xml_path).with_name("t2_31dof_eg2.xml"))
         else:
             xml_path = body_xml_path
     xml_path = str(resolve_project_path(xml_path))
+    model = mujoco.MjModel.from_xml_path(xml_path)
     qpos_mapper = (
         Revo2CombinedQposMapper(
             body_xml_path=body_xml_path,
             combined_xml_path=xml_path,
         )
-        if args.with_hands
+        if args.with_hands and is_revo2_model(model)
         else None
     )
     hand_selector = LatestHandFrameSelector(stale_s=args.hand_stale_s)
     hand_host = args.host if args.hand_host in (None, "") else args.hand_host
 
     print(f"Connecting to retarget RT/ZMQ tcp://{args.host}:{args.port} topic={args.topic}")
-    if args.with_hands:
+    if qpos_mapper is not None:
         print(
             "Connecting to hand RT/ZMQ "
             f"tcp://{hand_host}:{args.hand_port} topic={args.hand_topic} "
@@ -245,7 +253,7 @@ def main() -> None:
             recv_hwm=args.recv_hwm,
             recv_timeout_ms=int(max(args.timeout, 0.001) * 1000),
         )
-        if args.with_hands:
+        if qpos_mapper is not None:
             hand_subscriber = HandRetargetFrameSubscriber(
                 hand_host,
                 args.hand_port,
@@ -301,6 +309,7 @@ def main() -> None:
                 ref,
                 qpos_mapper=qpos_mapper,
                 hand_frame=selected_hand_frame,
+                model=model if args.robot_name == "t2" else None,
             )
             viewer.step(retarget_frame, rate_limit_s=args.viewer_period)
             last_sample_idx = ref.sample_idx

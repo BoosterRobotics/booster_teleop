@@ -6,13 +6,10 @@ from dataclasses import replace
 
 from booster_deploy.types.pico_types import PicoButtonBits, PicoControlFrameNs
 
-# Recording chords: the trigger modifier plus a non-safety face button. A/B are
-# deliberately excluded -- they drive Tracking entry and the return to Walking.
-EVENTS = (
-    (PicoButtonBits.X, "c"),
-    (PicoButtonBits.Y, "x"),
-)
-CHORD_BUTTONS = PicoButtonBits.X | PicoButtonBits.Y
+# Keep Y available for pause/resume even while both triggers close the hands.
+# Recording uses both triggers + X to toggle the current raw clip.
+EVENTS = ((PicoButtonBits.X, "toggle"),)
+CHORD_BUTTONS = PicoButtonBits.X
 DEFAULT_TRIGGER_THRESHOLD = 0.7
 
 
@@ -38,7 +35,7 @@ class RecordingChordDetector:
         # Hysteresis: arm at ``trigger_threshold``, disarm only below
         # ``release_threshold``.  On real hardware a held trigger dips to ~0.65,
         # and a hard threshold would drop the modifier mid-chord (and stop
-        # masking X/Y from the robot).
+        # masking X from the robot).
         self.release_threshold = (
             max(trigger_threshold - 0.2, 0.0) if release_threshold is None
             else float(release_threshold)
@@ -85,7 +82,7 @@ class RecordingChordDetector:
             return ()
         fired: list[str] = []
         for button, event in EVENTS:
-            if not face & button:
+            if face != button:
                 self._pending.pop(event, None)
                 continue
             if rising & button:
@@ -106,11 +103,11 @@ class PicoRecordingControlRouter:
         self._mask_until_release = False
 
     def route(self, frame: PicoControlFrameNs) -> PicoControlFrameNs:
-        """Mask trigger+X/Y until the face buttons are released."""
+        """Mask trigger+X until X is released; never mask Y pause/resume."""
         buttons = frame.buttons
         chord_face = PicoButtonBits(int(buttons) & int(CHORD_BUTTONS))
-        if self._detector._update_armed(frame):
-            self._mask_until_release |= chord_face != PicoButtonBits.NONE
+        if self._detector._update_armed(frame) and chord_face & PicoButtonBits.X:
+            self._mask_until_release = True
             return replace(
                 frame, buttons=PicoButtonBits(int(buttons) & ~int(CHORD_BUTTONS))
             )

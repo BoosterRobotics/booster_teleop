@@ -1,5 +1,14 @@
 """State gating for real-robot hand control."""
 
+import os
+
+
+def hand_type_from_env() -> str:
+    hand_type = os.getenv("BOOSTER_HAND_TYPE", "revo2").strip().lower()
+    if hand_type not in {"revo2", "eg2"}:
+        raise ValueError("BOOSTER_HAND_TYPE must be 'revo2' or 'eg2'")
+    return hand_type
+
 
 def hand_control_active_for_state(
     control_state: str,

@@ -14,12 +14,26 @@ This repository provides whole-body teleoperation for Booster T2 in simulation a
     cat /etc/image-version
     ```
 4. For PICO calibration, wear the motion trackers on the **front of both ankles**. Keep them clear of clothing by rolling up your pant legs or smoothing out folds. Stand with your feet together and avoid bright spots that could interfere with tracking.
+5. ⭐ **<span style="color: #b91c1c;">This project provides a standalone app for one-click deployment on PICO, simplifying setup. See this document for instructions on how to get and use the app.</span>**
+[PICO Teleoperation SOP (APK Version) English](docs/EN/PICO-Teleoperation-SOP(APK-Version)English.md)
 
 # T2 Policy Models
 
-Both PICO and Noitom use **M0-1010** (`t2_gmc_rt`), with `retarget` input and
-`command` as the action residual baseline. The policy adds a scaled 31-joint action residual
-to the reference joint positions.
+Models are located in `booster_deploy/assets/models/`. Select the model and input route
+through the corresponding task: the residual policy adds the model output to the
+retargeted reference pose, while the multimodal policy adds it to a fixed default pose.
+The model files are not directly interchangeable.
+
+| Model version | Action baseline | Policy input | Task |
+| --- | --- | --- | --- |
+| BoosterTeleop-residual-261010 | `command` | `retarget` | `t2_gmc_rt` |
+| BoosterTeleop-multimodal-261120 | `default` | `retarget` and `smpl` | `t2_gmc_multimodal_rt` |
+
+This release renames M0-1010 (model file `model_gmc_release_1010.onnx`) to
+BoosterTeleop-residual-261010.
+
+The multimodal model contains two encoders and a shared action decoder in one ONNX
+file, and executes only the selected encoder. Noitom input supports `retarget` only.
 
 # Environment Setup
 The project uses `uv` and the provided scripts for one-command installation on the
@@ -76,8 +90,11 @@ Type an option number and press Enter, or press Enter alone to accept the value 
 | **Input source** (`choose input source`) | `1` Noitom motion-capture suit (`Mocap`); `2` PICO. For offline replay, choose the device that made the recording, not the device currently connected. |
 | **Deployment mode** (`choose deployment mode`) | `1` Simulation, to verify retargeting first; `2` Real robot, after simulation checks pass and the robot is in gait mode and standing stably. The host computer automatically uses simulation. |
 | **Input timeline** (`choose input timeline`) | `1` Online, to stream live device input; `2` Offline, to replay an existing recording without connecting the motion-capture device. |
+| **Policy input route** | PICO: `1` human SMPL or `2` robot retargeting; Noitom uses retargeting. |
+| **Policy task** | Selected after the input route: retargeting offers residual or multimodal; SMPL offers only multimodal. |
 | **Trajectory recording** (`traj recording for this session`) | Shown for online PICO and online Noitom on the onboard computer. `1` Off (default); `2` On. See [Data Recording and Replay](#data-recording-and-replay) below. |
-| **Hand control** | Whether to control the dexterous hands on the real robot: `1` On; `2` Off. |
+| **Hand control** | Enable end-effector control and geometry: `1` On; `2` Off. |
+| **PICO end effector** | `1` Revo2 dexterous hands; `2` EG2 grippers. |
 
 - **Offline replay:** The launcher does not prompt for a path. It picks the newest compatible recording by modification time: a raw PICO `.npz` in `logs/pico_raw/` or a Noitom PN-Link `.bvh` in `logs/mocap_raw/`. If no compatible file is found, the launcher exits with an error. Use `--recording PATH` to specify a file that matches the selected source.
 - **Online Noitom:** If not already configured, enter `Mocap local IP` (the address of the interface on the machine running the launcher that connects to the suit network) and `Mocap server IP` (the address configured on the suit).
@@ -153,7 +170,7 @@ Check that the retargeting is correct, then press `A` to start teleoperation on 
 
 Enable `traj` recording in the launcher or pass `--record on`. Recording does not start automatically:
 
-- **PICO:** On the **PICO controller**, hold both triggers and press `X` to start; hold both triggers and press `Y` to stop and save. Raw NPZ clips go to `logs/pico_raw/` by default.
+- **PICO:** On the **PICO controller**, hold both triggers and press `X` to toggle recording: the first press starts; release `X` and press again to stop and save. Holding `X` never repeats the action. `Y` always pauses/resumes, including with both grippers closed. Raw NPZ clips go to `logs/pico_raw/` by default.
 - **Noitom:** On the **robot remote controller**, hold `LT` and `RT` and press `X` to start or `Y` to stop and save. Raw PN-Link BVH clips go to `logs/mocap_raw/` by default.
 
 Use `--record-dir DIR` to change the output directory.

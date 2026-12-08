@@ -10,6 +10,7 @@
     
     "human_scale_table": {
         "Hips": 0.9, "Spine1": 0.9,
+        "Head": 0.9,
         "LeftUpLeg": 0.9, "RightUpLeg": 0.9,
         "LeftLeg": 0.9, "RightLeg": 0.9,
         "LeftFoot": 0.9, "RightFoot": 0.9,
@@ -20,6 +21,14 @@
     "collision_pairs": [
     ],
     "ik_joint_mappings": {
+        "head_pitch_link": {
+            "human_body": "Head",
+            "pos_offset": [0.0, 0.0, 0.0],
+            "rot_offset": [-0.500, 0.500, 0.500, 0.500],
+            "stage1_weights": {"position": 0, "orientation": 10},
+            "stage2_weights": {"position": 0, "orientation": 10},
+            "frame_type": "body"
+        },
         "waist_yaw_link": {
             "human_body": "Hips",
             "pos_offset": [0.0, 0.0, 0.0],

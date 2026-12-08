@@ -184,7 +184,8 @@ class Dashboard:
         panes = self._panes(session, records, now_mono, tail_lines) if alive else []
         record_option = self.tmux.option(session, "@booster_live_record") if alive else None
         pipeline = self._pipeline(records, now_mono, live_record=record_option)
-        control = self._control(records)
+        session_mode = self.tmux.option(session, "@booster_session_mode") if alive else None
+        control = self._control(records, session_mode=session_mode)
         alerts = self._alerts(panes, pipeline, ports, alive, now)
         replay = self._replay(records, now_mono)
 
@@ -396,7 +397,7 @@ class Dashboard:
             )
         return rows
 
-    def _control(self, records: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    def _control(self, records: dict[str, dict[str, Any]], *, session_mode: str | None = None) -> dict[str, Any]:
         ctrl_state = (records.get("ctrl") or {}).get("state") or {}
         policy_state = (records.get("deploy") or {}).get("state") or {}
         raw = ctrl_state.get("state") or policy_state.get("phase")
@@ -405,7 +406,7 @@ class Dashboard:
             raw = "tracking_paused"
         label = CONTROL_LABELS.get(str(raw), str(raw) if raw else "Unknown")
         mode, stamp = ctrl_state.get("robot_mode"), ctrl_state.get("robot_mode_mono_ns")
-        shutdown_allowed = (type(mode) is int and mode in {0, 1, 2}
+        shutdown_allowed = session_mode == 'sim' or (session_mode == 'real' and type(mode) is int and mode in {0, 1, 2}
                             and type(stamp) is int
                             and 0 <= time.monotonic_ns() - stamp <= 2_000_000_000)
         return {

@@ -16,6 +16,7 @@ from booster_deploy.retargeting.gmr_adapter import GMRRetargeter
 from .human_height import HumanHeightResolution, resolve_actual_human_height
 from .rt_config import RealtimeRetargetConfig
 from .rt_resampler import Strict50HzRetargetPostprocessor
+from .task_profiles import resolve_task_retarget_paths
 from booster_deploy.types.retarget_types import ReferenceFrame50HzNs, RetargetQposFrameNs
 
 
@@ -59,13 +60,22 @@ class RealtimeRetargetWorker:
                 raise ValueError(
                     f"Input human_format={self._human_format!r} does not match config.human_format={self.config.human_format!r}"
                 )
+            ik_path, xml_path = resolve_task_retarget_paths(
+                self.config.task, self._human_format, self.config.robot_name,
+            )
+            ik_path = self.config.ik_config_path or ik_path
+            xml_path = self.config.robot_xml_path or xml_path
             self._human_height = resolve_actual_human_height(
                 human_format=self._human_format,
                 robot_name=self.config.robot_name,
                 frame=frame.human_frame,
                 configured_height=self.config.actual_human_height,
+                ik_config_path=ik_path,
             )
-            self._print_config_match_banner(self._human_format, self.config.robot_name, self._human_height)
+            self._print_config_match_banner(
+                self._human_format, self.config.robot_name, self._human_height,
+                ik_path=ik_path, xml_path=xml_path,
+            )
             self._retargeter = GMRRetargeter(
                 human_format=self._human_format,
                 robot_name=self.config.robot_name,
@@ -74,6 +84,8 @@ class RealtimeRetargetWorker:
                 ground_detection_mode=self.config.ground_detection_mode,
                 use_velocity_limit=self.config.use_velocity_limit,
                 source=self.config.source,
+                ik_config_path=ik_path,
+                robot_xml_path=xml_path,
             )
         elif self._human_format != str(frame.human_format):
             raise ValueError(f"human_format changed from {self._human_format!r} to {frame.human_format!r}")
@@ -128,10 +140,11 @@ class RealtimeRetargetWorker:
     @staticmethod
     def _print_config_match_banner(
         human_format: str, robot_name: str, human_height: HumanHeightResolution,
+        *, ik_path=None, xml_path=None,
     ) -> None:
 
-        ik_path = IK_CONFIG_DICT.get(human_format, {}).get(robot_name)
-        xml_path = ROBOT_XML_DICT.get(robot_name)
+        ik_path = ik_path or IK_CONFIG_DICT.get(human_format, {}).get(robot_name)
+        xml_path = xml_path or ROBOT_XML_DICT.get(robot_name)
         line = "=" * 96
         bold_cyan = "\033[1;96m"
         bold_green = "\033[1;92m"

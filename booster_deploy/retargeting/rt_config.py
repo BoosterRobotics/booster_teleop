@@ -24,6 +24,7 @@ class RealtimeRetargetZmqConfig:
 class RealtimeRetargetConfig:
 
     source: str = "pico_rt"
+    task: str = "t2_gmc_rt"
     target_fps: float = 50.0
     robot_name: str = "g1"
     robot_xml_path: str | None = None

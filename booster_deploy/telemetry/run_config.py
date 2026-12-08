@@ -183,8 +183,10 @@ def record_execution_policy(directory: str | Path, task: str, cfg: Any, *, execu
         return str(path.relative_to(PROJECT_ROOT)) if path.is_relative_to(PROJECT_ROOT) else None
 
     scale = float(robot.action_scale_factor)
+    input_path = getattr(cfg.policy, "input_path", "retarget")
+    transition_key = "input_transition_s" if input_path == "smpl" else "rt_reference_transition_s"
     return update_execution_config(
-        directory, task=task, execution=execution, topology="retarget", input_path="retarget", mjcf=str(mjcf),
+        directory, task=task, execution=execution, topology=input_path, input_path=input_path, mjcf=str(mjcf),
         model={
             "source": "task_default",
             "requested_path": None,
@@ -195,7 +197,7 @@ def record_execution_policy(directory: str | Path, task: str, cfg: Any, *, execu
             "action_scale_factor": scale,
         },
         policy_config={
-            "rt_reference_transition_s": float(cfg.policy.rt_reference_transition_s),
+            transition_key: float(getattr(cfg.policy, transition_key)),
         },
         robot_config={
             "joint_names": list(robot.joint_names),

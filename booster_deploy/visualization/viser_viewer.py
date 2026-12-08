@@ -431,6 +431,7 @@ class RetargetingViserViewer:
             port=int(port),
             label="Booster Retargeting Viewer",
             show_joint_axes=show_joint_axes,
+            show_ground=False,
         )
         self.viewer.set_camera_follow(self.follow_robot)
         if camera_distance is not None:

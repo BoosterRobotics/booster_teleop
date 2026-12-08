@@ -35,6 +35,8 @@ class RetargetingMujocoViewer:
     ) -> None:
 
         self.model = mujoco.MjModel.from_xml_path(str(resolve_project_path(xml_path)))
+        # Hide only the rendered plane; contacts and ground alignment are unchanged.
+        self.model.geom_rgba[self.model.geom_type == mujoco.mjtGeom.mjGEOM_PLANE, 3] = 0.0
         self.data = mujoco.MjData(self.model)
         self.robot_root_body = robot_root_body
         self.show_human = show_human

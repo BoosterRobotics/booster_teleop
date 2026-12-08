@@ -6,7 +6,7 @@ from typing import Any, Iterable
 import mujoco
 import numpy as np
 
-from booster_deploy.robots.t2_contract import CONTROL_JOINT_NAMES
+from booster_deploy.visualization.body_qpos import t2_body_qpos
 from booster_deploy.types.human_frame import HumanFrame
 from booster_deploy.types.retarget_types import ReferenceFrame50HzNs
 from booster_deploy.visualization.revo2_combined_qpos import Revo2CombinedQposMapper
@@ -16,16 +16,6 @@ def _flat(values: np.ndarray) -> list[float]:
     return np.asarray(values, dtype=np.float32).reshape(-1).tolist()
 
 
-def t2_body_qpos(model: mujoco.MjModel, compact: np.ndarray) -> np.ndarray:
-    """Expand root + 31 control-order joints; leave unmeasured fingers at rest."""
-    compact = np.asarray(compact, dtype=np.float64).reshape(-1)
-    if compact.size != 7 + len(CONTROL_JOINT_NAMES):
-        raise ValueError(f"Invalid T2 body qpos shape {compact.shape}")
-    qpos = model.qpos0.copy()
-    qpos[:7] = compact[:7]
-    for name, value in zip(CONTROL_JOINT_NAMES, compact[7:], strict=True):
-        qpos[model.jnt_qposadr[model.joint(name).id]] = value
-    return qpos
 
 
 def qpos_frame_payload(

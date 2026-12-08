@@ -37,9 +37,10 @@ class GeneralMotionRetargeting:
         ground_detection_mode: str = "mesh",
         use_velocity_limit: bool = False,
         model: mj.MjModel | None = None,
+        robot_xml_path: str | None = None,
     ) -> None:
 
-        self.xml_file = str(ROBOT_XML_DICT[tgt_robot])
+        self.xml_file = str(robot_xml_path if robot_xml_path is not None else ROBOT_XML_DICT[tgt_robot])
         if verbose:
             print("Use robot model: ", self.xml_file)
         self.model = model if model is not None else mj.MjModel.from_xml_path(self.xml_file)

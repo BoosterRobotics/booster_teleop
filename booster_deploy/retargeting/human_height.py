@@ -109,6 +109,7 @@ def resolve_actual_human_height(
     frame: HumanFrame,
     configured_height: float | None,
     default_height: float = DEFAULT_HUMAN_HEIGHT_M,
+    ik_config_path: str | None = None,
 ) -> HumanHeightResolution:
     """Resolve explicit, config-driven automatic, or fallback GMR human height."""
 
@@ -119,7 +120,8 @@ def resolve_actual_human_height(
         )
 
     format_key = str(human_format).lower()
-    ik_config_path = IK_CONFIG_DICT.get(human_format, {}).get(robot_name)
+    if ik_config_path is None:
+        ik_config_path = IK_CONFIG_DICT.get(human_format, {}).get(robot_name)
     ik_config: dict = {}
     if ik_config_path is not None:
         with open(ik_config_path, "r", encoding="utf-8") as stream:

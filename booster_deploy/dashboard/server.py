@@ -217,6 +217,10 @@ class DashboardServer:
             if self._page_cache and now - self._page_cache[0] < PAGE_CACHE_S:
                 return self._page_cache[1]
             body = Path(self.page_path).read_bytes() if self.page_path else b"dashboard page missing"
+            input_path = self.option('@booster_input_path') or os.getenv('BOOSTER_TELEMETRY_INPUT_PATH', 'retarget')
+            body = body.replace(b'<script src="/webviz/i18n.js"></script>',
+                                ('<script>window.DASHBOARD_INPUT_PATH=' + json.dumps(input_path).replace('<', '\\u003c')
+                                 + ';</script><script src="/webviz/i18n.js"></script>').encode('utf-8'), 1)
             if self.language is not None:
                 body = body.replace(b'<script src="/webviz/i18n.js"></script>',
                                     ("<script>window.DASHBOARD_LANGUAGE=" + json.dumps(self.language) + ";</script>"

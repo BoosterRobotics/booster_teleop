@@ -13,6 +13,7 @@ from booster_deploy.retargeting.rt_zmq_worker import (
     build_realtime_retarget_worker_config,
     build_realtime_retarget_zmq_config,
 )
+from booster_deploy.retargeting.task_profiles import RETARGET_TASKS
 
 
 def main() -> None:
@@ -43,6 +44,7 @@ def main() -> None:
     parser.add_argument("--reset-port", type=int, default=int(os.getenv("BOOSTER_RT_RESET_PORT", "5559")))
     parser.add_argument("--reset-topic", default=os.getenv("BOOSTER_RT_RESET_TOPIC", "retarget_rt.reset"))
     parser.add_argument("--robot-name", default="t2")
+    parser.add_argument("--task", choices=RETARGET_TASKS, default="t2_gmc_rt", help="Select isolated task-specific GMR assets; defaults to the unchanged legacy retargeting.")
     parser.add_argument("--target-fps", type=float, default=50.0)
     parser.add_argument("--solver", default="daqp")
     parser.add_argument("--ground-detection-mode", choices=["mesh", "link", "off"], default="mesh")
@@ -79,6 +81,7 @@ def main() -> None:
     cfg = build_realtime_retarget_worker_config(
         target_fps=args.target_fps,
         robot_name=args.robot_name,
+        task=args.task,
         actual_human_height=args.actual_human_height,
         solver=args.solver,
         ground_detection_mode=args.ground_detection_mode,
@@ -109,7 +112,7 @@ def main() -> None:
         f"input=tcp://{args.input_host}:{zmq_cfg.input_port}/{zmq_cfg.input_retarget_topic} "
         f"output=tcp://{args.output_bind}:{args.output_port}/{args.output_reference_topic} "
         f"reset=tcp://{args.reset_bind}:{args.reset_port}/{args.reset_topic} "
-        f"robot={args.robot_name} target_fps={args.target_fps}{extra_text}",
+        f"task={args.task} robot={args.robot_name} target_fps={args.target_fps}{extra_text}",
         flush=True,
     )
     try:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Single teleoperation entry point for live or recorded input, using the fixed
-# M0-1010 retargeted policy in simulation or on the real robot.
+# Single teleoperation entry point for live or recorded input, using either
+# the residual policy or the multimodal policy.
 #
 # Selections other than the automatic offline clip have prompts and CLI flags; the script
 # can be used with zero flags the first time and as one line once the operator
@@ -22,7 +22,8 @@ Positional (optional, prompted when omitted):
   sim|real                Backend (host supports sim only)
 
 Options:
-  --task t2_gmc_rt            Policy task (only t2_gmc_rt is supported)
+  --task NAME               t2_gmc_rt (default) or t2_gmc_multimodal_rt
+  --input-path retarget|smpl  Multimodal input route (default: smpl); residual uses retarget
   --replay online|offline    Live input, or replay a recorded clip
   --recording PATH           Explicit offline clip (highest priority; no path prompt).
                              Omitted: newest compatible clip by mtime in logs/pico_raw
@@ -33,6 +34,8 @@ Options:
   --record on|off            Enable live trajectory recording (PICO or onboard Noitom)
   --record-dir DIR           Clip output directory (default: logs/pico_raw or logs/mocap_raw)
   --hand-control MODE        Hand control: on or off (default: on); also BOOSTER_HAND_CONTROL
+  --hand-type revo2|eg2       End effector (default: revo2); sets the interactive menu default.
+                             EG2 supports PICO; real EG2 control requires live PICO.
   --hands MODE               Alias for --hand-control
   --no-hands                 Alias for --hand-control off
   --session-name NAME        Override the tmux session name
@@ -58,8 +61,8 @@ Offline replay on the real robot: press the robot controller's A once to replay
 one cycle from the first frame. At the end, the robot uses the same smooth
 return to Walking as B. Press A again for the next cycle; B ends it early.
 
-Teleop raw recording: hold both triggers and press X to start, Y to stop and
-save. Clips are written as raw PICO NPZ or Noitom BVH files for offline replay.
+Teleop raw recording (PICO): hold both triggers and press X to start; release X
+and press again to stop/save. Noitom uses robot LT+RT+X / +Y. Y always pauses/resumes.
 When enabled, both sources use the Data recording row in the dashboard.
 
 The Python environment defaults to BOOSTER_PYTHON_ENV, the active venv, then
@@ -82,8 +85,10 @@ source_kind=""
 run_mode=""
 replay=""
 recording_path=""
-readonly task=t2_gmc_rt input_path=retarget
+task=""
+input_path=""
 hand_control="${BOOSTER_HAND_CONTROL:-}"
+hand_type="${BOOSTER_HAND_TYPE:-}"
 record=""
 record_dir=""
 session_name=""
@@ -103,17 +108,25 @@ dashboard_overlay=1
 # ------------------------------------------------------------------ arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --task)
-            [[ $# -ge 2 && -n "$2" && "$2" != '--'* ]] || die "--task requires a value"
-            [[ "$2" == "$task" ]] || die "Unsupported --task: $2; expected $task"
+        --hand-type)
+            [[ $# -ge 2 && -n "$2" && "$2" != '--'* ]] || die "--hand-type requires revo2|eg2"
+            [[ "$2" == revo2 || "$2" == eg2 ]] || die "--hand-type must be revo2 or eg2"
+            hand_type=$2
             shift 2
             ;;
-        --replay|--recording|--record|--record-dir|--hand-control|--hands)
+        --task|--input-path|--replay|--recording|--record|--record-dir|--hand-control|--hands)
             [[ $# -ge 2 && -n "$2" && "$2" != '--'* ]] || die "$1 requires a value"
             case "$1" in
+                --task) task=$2 ;;
+                --input-path) input_path=$2 ;;
                 --replay) replay=$2 ;;
                 --recording) recording_path=$2 ;;
-                --record) record=$2 ;;
+                --record)
+                    case "$2" in
+                        1|off|no|false|0|2|on|yes|true) record=$2 ;;
+                        *) die "Invalid --record value '$2'; expected on or off. Separate option values and flags with a space (e.g. --record off --dashboard-keyboard-overlay)." ;;
+                    esac
+                    ;;
                 --record-dir) record_dir=$2 ;;
                 --hand-control|--hands) hand_control=$2 ;;
             esac
@@ -175,8 +188,8 @@ fi
 # Print a reusable command for the selected options.
 print_reuse() {
     local reuse="bash scripts/teleop_tmux.sh $role $source_kind $run_mode --replay $replay"
-    reuse+=" --task $task"
-    reuse+=" --record $record --hand-control $hand_control"
+    reuse+=" --task $task --input-path $input_path"
+    reuse+=" --record $record --hand-control $hand_control --hand-type $hand_type"
     if [[ "$replay" == offline ]]; then printf -v reuse '%s --recording %q' "$reuse" "$recording_path"; fi
     if [[ "$record" == on && "$(realpath -m -- "$record_dir")" != "$(realpath -m -- "$default_record_dir")" ]]; then
         printf -v reuse '%s --record-dir %q' "$reuse" "$record_dir"
@@ -310,6 +323,45 @@ case "$replay" in
     *) die "replay must be online or offline" ;;
 esac
 
+if [[ -z "$task" ]]; then
+    if (( interactive )); then
+        step_header "choose a task"
+        echo "  1) BoosterTeleop-residual-261010 (t2_gmc_rt; retarget input)" >&2
+        echo "  2) BoosterTeleop-multimodal-261120 (t2_gmc_multimodal_rt; retarget or smpl input)" >&2
+        task=$(prompt "Enter 1 or 2" "1")
+    elif [[ "$input_path" == smpl || "$input_path" == 1 ]]; then
+        task=t2_gmc_multimodal_rt
+    else
+        task=t2_gmc_rt
+    fi
+fi
+case "$task" in
+    1|t2_gmc_rt) task=t2_gmc_rt ;;
+    2|t2_gmc_multimodal_rt) task=t2_gmc_multimodal_rt ;;
+    *) die "Unsupported --task: $task" ;;
+esac
+if [[ -z "$input_path" ]]; then
+    if [[ "$task" == t2_gmc_multimodal_rt && "$source_kind" == pico ]]; then
+        if (( interactive )); then
+            step_header "choose what the policy consumes"
+            echo "  1) smpl     (raw PICO stream on :5581: no worker, no :8081)" >&2
+            echo "  2) retarget (retargeted reference stream)" >&2
+            input_path=$(prompt "Enter 1 for smpl or 2 for retarget" "1")
+        else
+            input_path=smpl
+        fi
+    else
+        input_path=retarget
+    fi
+fi
+case "$input_path" in
+    1|smpl) input_path=smpl ;;
+    2|retarget) input_path=retarget ;;
+    *) die "input path must be retarget or smpl" ;;
+esac
+[[ "$task/$input_path" != t2_gmc_rt/smpl ]] || die "t2_gmc_rt requires --input-path retarget"
+[[ "$source_kind/$input_path" != mocap/smpl ]] || die "SMPL input requires PICO, not Noitom"
+
 # ------------------------------------------------------------------ Python environment
 default_env_path=${default_env_path/#\~/$HOME}
 if [[ "$default_env_path" != /* ]]; then default_env_path="$PWD/$default_env_path"; fi
@@ -351,14 +403,10 @@ case "$record" in
     *) die "record must be on or off" ;;
 esac
 
-# Mocap can retarget hands in simulation and replay as well as on the real robot.
-hand_prompt_applies=0
-if [[ "$source_kind" == mocap || ( "$replay" == online && "$run_mode" == real ) ]]; then
-    hand_prompt_applies=1
-fi
+# Hand control and geometry apply to simulation, real deployment and replay.
 if [[ -z "$hand_control" ]]; then
-    if [[ -t 0 ]] && (( hand_prompt_applies )); then
-        step_header "control the real robot's dexterous hands?"
+    if (( interactive )); then
+        step_header "enable hand control and geometry?"
         echo "  1) On" >&2
         echo "  2) Off" >&2
         hand_control=$(prompt "Enter 1 or 2" "1")
@@ -371,6 +419,42 @@ case "$hand_control" in
     2|off|no|false) hand_control=off ;;
     *) die "hand control must be on or off" ;;
 esac
+case "$hand_type" in
+    revo2|eg2|"") ;;
+    *) die "Select BOOSTER_HAND_TYPE=revo2 or eg2" ;;
+esac
+# An inherited BOOSTER_HAND_TYPE (e.g. from env_set.sh or an earlier run)
+# supplies only the default. Never hide this menu when hands are enabled.
+if (( interactive )) && [[ "$hand_control" == on ]]; then
+    default_hand_type=1
+    [[ "$hand_type" != eg2 ]] || default_hand_type=2
+    step_header "choose hand type"
+    echo "  1) Revo2 dexterous hands" >&2
+    if [[ "$source_kind" == pico ]]; then
+        echo "  2) EG2 grippers" >&2
+        hand_type_prompt="Enter 1 for Revo2 or 2 for EG2"
+    else
+        echo "  Noitom hand retargeting supports Revo2 only (EG2 requires PICO)." >&2
+        default_hand_type=1
+        hand_type_prompt="Enter 1 for Revo2"
+    fi
+    hand_type=$(prompt "$hand_type_prompt" "$default_hand_type")
+    case "$hand_type" in
+        1|revo2) hand_type=revo2 ;;
+        2|eg2) hand_type=eg2 ;;
+        *) die "hand type must be revo2 or eg2" ;;
+    esac
+fi
+hand_type=${hand_type:-revo2}
+[[ "$source_kind/$hand_type" != mocap/eg2 ]] || die "EG2 requires PICO, not Noitom"
+hand_enabled=0
+[[ "$hand_control" != on ]] || hand_enabled=1
+if [[ "$hand_type" == eg2 ]]; then
+    if [[ "$hand_enabled/$run_mode" == 1/real && ( "$replay" != online || "${BOOSTER_REMOTE_CONTROL_BACKEND:-pico}" != pico ) ]]; then
+        die "EG2 requires the live PICO backend; offline real replay uses joystick-robot. Use --hand-control off."
+    fi
+fi
+export BOOSTER_HAND_TYPE="$hand_type" BOOSTER_HAND_CONTROL_ENABLED="$hand_enabled"
 
 # ------------------------------------------------------------------ consistency checks
 if [[ "$replay" == offline ]]; then
@@ -411,10 +495,14 @@ fi
 diag_dir=${BOOSTER_TELEMETRY_DIR:-${BOOSTER_DIAG_DIR:-$repo_root/logs/$session_name}}
 BOOSTER_RUN_ORIGIN_NS=$("$python_bin" -c 'import time; print(time.monotonic_ns())')
 telemetry_config="$repo_root/booster_deploy/telemetry/telemetry.yaml"
-telemetry_topology=retarget
+telemetry_topology=$input_path
 telemetry_mjcf=$repo_root/booster_deploy/assets/t2/t2_31dof_fc.xml
 if [[ "$hand_control" == on ]]; then
-    telemetry_mjcf=$repo_root/booster_deploy/assets/t2/t2_31dof_revo2hand.xml
+    if [[ "$hand_type" == eg2 ]]; then
+        telemetry_mjcf=$repo_root/booster_deploy/assets/t2/t2_31dof_eg2.xml
+    else
+        telemetry_mjcf=$repo_root/booster_deploy/assets/t2/t2_31dof_revo2hand.xml
+    fi
 fi
 if [[ "$replay" == offline ]]; then
     input_file="${recording_path##*/}"
@@ -483,9 +571,15 @@ robot_viewer="scripts/teleop/retarget_rt_zmq_robot_viewer.py"
 human_viewer="scripts/teleop/${source_kind}_rt_zmq_human_viewer.py"
 recorder="scripts/diagnostics/record_pico_stream.py"
 worker_source="${source_kind}_rt"
+start_worker=1
+[[ "$input_path" != smpl ]] || start_worker=0
 
-entrypoints=("$env_script" "$publisher" "$worker" "scripts/deploy.py")
-(( dashboard )) || entrypoints+=("$human_viewer" "$robot_viewer")
+entrypoints=("$env_script" "$publisher" "scripts/deploy.py")
+(( ! start_worker )) || entrypoints+=("$worker")
+if (( dashboard == 0 )); then
+    entrypoints+=("$human_viewer")
+    (( ! start_worker )) || entrypoints+=("$robot_viewer")
+fi
 [[ "$source_kind" != mocap || "$hand_control" != on ]] || entrypoints+=("$hand_worker")
 (( ! pico_record )) || entrypoints+=("$recorder")
 (( dashboard == 0 )) || entrypoints+=("scripts/dashboard.py")
@@ -495,6 +589,9 @@ done
 
 pane_command() {
     local command=$1 setup
+    printf -v setup 'export BOOSTER_PYTHON_ENV=%q BOOSTER_HAND_TYPE=%q BOOSTER_HAND_CONTROL_ENABLED=%q; ' \
+        "$BOOSTER_PYTHON_ENV" "$hand_type" "$hand_enabled"
+    local selection_env=$setup
     if [[ "$replay" == offline ]]; then
         printf -v setup 'export BOOSTER_PYTHON_ENV=%q; source %q %q offline' \
             "$BOOSTER_PYTHON_ENV" "$repo_root/$env_script" "$role"
@@ -505,6 +602,13 @@ pane_command() {
     if [[ "$source_kind" == mocap && "$replay" != offline ]]; then
         printf -v setup '%s %q %q' "$setup" "${BOOSTER_MOCAP_LOCAL_IP:-192.168.10.102}" "${BOOSTER_MOCAP_SERVER_IP:-192.168.10.199}"
     fi
+    setup="$selection_env$setup"
+    if [[ "$hand_type/$hand_enabled/$run_mode" == eg2/1/real ]]; then
+        setup="export BOOSTER_REMOTE_CONTROL_BACKEND=pico; $setup"
+    fi
+    if [[ "$input_path" == smpl ]]; then
+        printf -v setup '%s && export BOOSTER_PICO_RAW_ENDPOINT=%q' "$setup" "${BOOSTER_PICO_RAW_ENDPOINT:-tcp://127.0.0.1:5581}"
+    fi
     printf -v setup '%s && export BOOSTER_DIAG=%q BOOSTER_DIAG_DIR=%q BOOSTER_RUN_ID=%q BOOSTER_RUN_ORIGIN_NS=%q BOOSTER_TELEMETRY_DIR=%q BOOSTER_TELEMETRY_CONFIG=%q BOOSTER_TELEMETRY_TOPOLOGY=%q BOOSTER_TELEMETRY_EXECUTION=%q BOOSTER_TELEMETRY_TASK=%q BOOSTER_TELEMETRY_INPUT_SOURCE=%q BOOSTER_TELEMETRY_MJCF=%q BOOSTER_TELEMETRY_INPUT_FILE=%q BOOSTER_TELEMETRY_INPUT_PATH=%q BOOSTER_TELEMETRY_REPLAY=%q BOOSTER_TELEMETRY_SN=%q BOOSTER_TELEMETRY_TRAJECTORY_PATH=%q BOOSTER_TELEMETRY_TRAJECTORY_STEM=%q' "$setup" "$diag" "$diag_dir" "$session_name" "$BOOSTER_RUN_ORIGIN_NS" "$diag_dir" "$telemetry_config" "$telemetry_topology" "$run_mode" "$task" "$source_kind" "$telemetry_mjcf" "$input_file" "$input_path" "$replay" "$sn" "$trajectory_path" "$trajectory_stem"
     # Lets the deploy pane trigger the ordered shutdown script (PICO B+X long press)
     # without hardcoding the session name anywhere.
@@ -513,7 +617,9 @@ pane_command() {
         # Lets the deploy pane accept the dashboard's r/y/b keystrokes in PICO mode.
         printf -v setup '%s && export BOOSTER_CONTROL_KEYBOARD_OVERLAY=1' "$setup"
     fi
-    if [[ "$hand_control" == on ]]; then
+    if [[ "$hand_type" == eg2 ]]; then
+        setup+=' && export BOOSTER_HAND_CONTROL_MODE=environment BOOSTER_HAND_TRIGGER_CONTROL=0 BOOSTER_HAND_RETARGET_CONTROL=0 BOOSTER_VLA_HAND_CONTROL=0'
+    elif [[ "$hand_control" == on ]]; then
         printf -v setup '%s && export BOOSTER_HAND_CONTROL_ENABLED=1 BOOSTER_HAND_CONTROL_MODE=environment BOOSTER_HAND_TRIGGER_CONTROL=%q BOOSTER_HAND_RETARGET_CONTROL=%q' \
             "$setup" "$hand_trigger_control" "$hand_retarget_control"
     else
@@ -552,13 +658,16 @@ fi
 # The recorder pane watches pico_rt.raw, so the publisher must mask the trigger+X/Y
 # chords itself -- without this the bare face button reaches the robot state machine.
 if (( pico_record )); then
-    publisher_cmd+=" --control-chord-mask --raw-bind tcp://127.0.0.1:5581"
+    publisher_cmd+=" --control-chord-mask"
 elif [[ "$record" == on ]]; then
     printf -v publisher_cmd '%s --record-dir %q' "$publisher_cmd" "$record_dir"
 fi
+if (( pico_record )) || [[ "$input_path" == smpl ]]; then
+    publisher_cmd+=" --raw-bind tcp://127.0.0.1:5581"
+fi
 
 # retarget worker
-printf -v worker_cmd 'python %q --input-source %q' "$repo_root/$worker" "$worker_source"
+printf -v worker_cmd 'python %q --input-source %q --task %q' "$repo_root/$worker" "$worker_source" "$task"
 # Publish the actual worker reset port in tmux metadata for the dashboard.
 rt_reset_port=${BOOSTER_RT_RESET_PORT:-5559}
 if [[ "$replay" == offline ]]; then
@@ -594,7 +703,7 @@ fi
 [[ "$hand_control" != off ]] || viewer_cmd+=" --no-with-hands"
 
 # deploy
-printf -v deploy_cmd 'python %q' "$repo_root/scripts/deploy.py"
+printf -v deploy_cmd 'python %q --task %q --input-path %q' "$repo_root/scripts/deploy.py" "$task" "$input_path"
 if [[ "$source_kind" == mocap && "$record" == on ]]; then
     deploy_cmd="BOOSTER_MOCAP_RECORDING=1 $deploy_cmd"
 fi
@@ -644,16 +753,21 @@ fi
 # ------------------------------------------------------------------ dry run
 if (( dry_run )); then
     "$python_bin" "$repo_root/scripts/teleop/previous_sessions.py" --repo-root "$repo_root" --dry-run || die "Cannot inspect old project sessions"
-    printf 'role=%s source=%s mode=%s replay=%s policy=M0-1010 record=%s hand_control=%s\n' \
-        "$role" "$source_kind" "$run_mode" "$replay" "$record" "$hand_control"
+    printf 'role=%s source=%s mode=%s replay=%s input_path=%s task=%s record=%s hand_control=%s hand_type=%s\n' \
+        "$role" "$source_kind" "$run_mode" "$replay" "$input_path" "$task" "$record" "$hand_control" "$hand_type"
     if (( dashboard )); then
-        printf 'panes: publisher / retarget worker / deploy / dashboard (Three.js web visualization)\n'
+        printf 'panes: publisher / deploy / dashboard (Three.js web visualization); retarget worker=%s\n' "$start_worker"
     else
-        printf 'panes: publisher / retarget worker / robot viewer :8081 / human viewer :8080 / deploy\n'
+        printf 'panes: publisher / human viewer :8080 / deploy; retarget worker and viewer :8081=%s\n' "$start_worker"
     fi
     printf 'Publisher: %s\n' "$(pane_command "$publisher_cmd")"
-    printf 'Retarget worker: %s\n' "$(pane_command "$worker_cmd")"
-    (( dashboard )) || printf 'Robot viewer: %s\n' "$(pane_command "$viewer_cmd")"
+    if (( start_worker )); then
+        printf 'Retarget worker: %s\n' "$(pane_command "$worker_cmd")"
+        (( dashboard )) || printf 'Robot viewer: %s\n' "$(pane_command "$viewer_cmd")"
+    else
+        printf 'Retarget worker: disabled (input path smpl)\n'
+        printf 'Robot viewer: disabled (input path smpl)\n'
+    fi
     if [[ "$source_kind" == mocap && "$hand_control" == on ]]; then
         printf 'Hand retarget worker: %s\n' "$(pane_command "$hand_worker_cmd")"
     fi
@@ -753,7 +867,8 @@ new_pane() {
     printf '%s\n' "$pane"
 }
 
-worker_pane=$(new_pane)
+worker_pane=""
+(( ! start_worker )) || worker_pane=$(new_pane)
 robot_viewer_pane=""
 hand_worker_pane=""
 if [[ "$source_kind" == mocap && "$hand_control" == on ]]; then
@@ -761,7 +876,7 @@ if [[ "$source_kind" == mocap && "$hand_control" == on ]]; then
 fi
 human_viewer_pane=""
 if (( dashboard == 0 )); then
-    robot_viewer_pane=$(new_pane)
+    (( ! start_worker )) || robot_viewer_pane=$(new_pane)
     human_viewer_pane=$(new_pane)
 fi
 deploy_pane=$(new_pane)
@@ -777,9 +892,11 @@ tmux set-window-option -t "${session_name}:0" pane-border-status top >/dev/null
 tmux set-window-option -t "${session_name}:0" pane-border-format ' #{pane_title} ' >/dev/null
 
 tmux select-pane -t "$session_pane" -T "publisher ($replay $source_kind)"
-tmux select-pane -t "$worker_pane" -T "retarget worker"
-tmux set-option -p -t "$worker_pane" remain-on-exit on
-tmux set-option -t "$session_name" @booster_worker_pane "$worker_pane"
+if [[ -n "$worker_pane" ]]; then
+    tmux select-pane -t "$worker_pane" -T "retarget worker"
+    tmux set-option -p -t "$worker_pane" remain-on-exit on
+    tmux set-option -t "$session_name" @booster_worker_pane "$worker_pane"
+fi
 if [[ -n "$robot_viewer_pane" ]]; then
     tmux select-pane -t "$robot_viewer_pane" -T "robot viewer :8081"
 fi
@@ -796,10 +913,12 @@ tmux set-option -t "$session_name" @booster_deploy_cmd "$(pane_command "$deploy_
 tmux set-option -t "$session_name" @booster_recording "$recording_path"
 tmux set-option -t "$session_name" @booster_live_record "$record"
 tmux set-option -t "$session_name" @booster_publisher_cmd "$(pane_command "$publisher_cmd")"
-tmux set-option -t "$session_name" @booster_worker_cmd "$(pane_command "$worker_cmd")"
+(( ! start_worker )) || tmux set-option -t "$session_name" @booster_worker_cmd "$(pane_command "$worker_cmd")"
 tmux set-option -t "$session_name" @booster_session_mode "$run_mode"
 tmux set-option -t "$session_name" @booster_rt_reset_port "$rt_reset_port"
 tmux set-option -t "$session_name" @booster_session_meta "$role/$source_kind/$run_mode/$replay"
+tmux set-option -t "$session_name" @booster_task "$task"
+tmux set-option -t "$session_name" @booster_input_path "$input_path"
 if (( dashboard )); then
     # The dashboard reads this to tell the operator whether the web buttons can
     # drive the state machine in this session.
@@ -818,7 +937,7 @@ start_pane() {
     tmux send-keys -t "$1" Enter
 }
 start_pane "$session_pane" "$publisher_cmd"
-start_pane "$worker_pane" "$worker_cmd"
+[[ -z "$worker_pane" ]] || start_pane "$worker_pane" "$worker_cmd"
 if [[ -n "$hand_worker_pane" ]]; then
     start_pane "$hand_worker_pane" "$hand_worker_cmd"
 fi
@@ -832,7 +951,7 @@ if [[ -n "$dashboard_pane" ]]; then
 fi
 
 if (( dashboard == 0 )); then
-    start_pane "$robot_viewer_pane" "$viewer_cmd"
+    [[ -z "$robot_viewer_pane" ]] || start_pane "$robot_viewer_pane" "$viewer_cmd"
     start_pane "$human_viewer_pane" "$human_viewer_cmd"
 fi
 tmux select-window -t "${session_name}:0" >/dev/null 2>&1 || true
@@ -840,12 +959,12 @@ tmux select-pane -t "$deploy_pane"
 
 # ------------------------------------------------------------------ summary
 echo "Created tmux session: $session_name"
-echo "  role=$role source=$source_kind mode=$run_mode replay=$replay policy=M0-1010 hand_control=$hand_control record=$record"
+echo "  role=$role source=$source_kind mode=$run_mode replay=$replay task=$task input_path=$input_path hand_control=$hand_control hand_type=$hand_type record=$record"
 if (( dashboard )); then
-    echo "  panes: publisher / retarget worker / deploy / dashboard"
-    echo "  visualization: Three.js single canvas (human / retarget / sim), no viser panes"
+    echo "  panes: publisher / deploy / dashboard; retarget worker=$start_worker"
+    echo "  visualization: Three.js single canvas, no viser panes"
 else
-    echo "  panes: publisher / retarget worker / robot viewer(:8081) / human viewer(:8080) / deploy"
+    echo "  panes: publisher / human viewer(:8080) / deploy; retarget worker and viewer(:8081)=$start_worker"
 fi
 [[ "$record" != on ]] || echo "  trajectory recordings: $record_dir (see Data Recording and Replay in the README)"
 

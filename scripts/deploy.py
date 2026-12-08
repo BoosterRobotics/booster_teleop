@@ -9,7 +9,9 @@ sys.path.insert(0, str(PROJECT_DIR))
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Deploy the T2 M0 retarget policy.")
+    parser = argparse.ArgumentParser(description="Deploy a T2 teleoperation policy.")
+    parser.add_argument("--task", choices=("t2_gmc_rt", "t2_gmc_multimodal_rt"), default="t2_gmc_rt")
+    parser.add_argument("--input-path", choices=("retarget", "smpl"), default=None)
     parser.add_argument("--telemetry-config", help="Telemetry YAML configuration")
     parser.add_argument("--net", default="127.0.0.1", help="Network interface for SDK communication.")
     backend = parser.add_mutually_exclusive_group()
@@ -31,7 +33,14 @@ def main():
     from booster_deploy.utils.mjcf_path import t2_mjcf_path
     from booster_deploy.utils.project_path import resolve_project_path
 
-    task_cfg = T2GmcRtControllerCfg()
+    input_path = args.input_path or ("smpl" if args.task == "t2_gmc_multimodal_rt" else "retarget")
+    if args.task == "t2_gmc_multimodal_rt":
+        from tasks.gmc_multimodal import make_task
+        task_cfg = make_task(input_path=input_path)
+    else:
+        if input_path != "retarget":
+            parser.error("t2_gmc_rt requires --input-path retarget")
+        task_cfg = T2GmcRtControllerCfg()
     task_cfg.robot.mjcf_path = str(t2_mjcf_path())
     task_cfg.policy.device = args.device
     if args.visualize_reference_ghost is not None:
@@ -44,24 +53,24 @@ def main():
         task_cfg.mujoco.viser_host = args.viser_host
 
     os.environ.update(
-        BOOSTER_TELEMETRY_TASK="t2_gmc_rt",
+        BOOSTER_TELEMETRY_TASK=args.task,
         BOOSTER_TELEMETRY_EXECUTION="sim" if args.mujoco else "real",
-        BOOSTER_TELEMETRY_TOPOLOGY="retarget",
-        BOOSTER_TELEMETRY_INPUT_PATH="retarget",
+        BOOSTER_TELEMETRY_TOPOLOGY=input_path,
+        BOOSTER_TELEMETRY_INPUT_PATH=input_path,
         BOOSTER_TELEMETRY_MJCF=str(resolve_project_path(task_cfg.robot.mjcf_path)),
     )
     initialize(config=args.telemetry_config, metadata={
         "onnx_model": str(resolve_project_path(task_cfg.policy.onnx_model_path)),
         "model_source": "task_default",
     })
-    record_execution_policy(os.environ["BOOSTER_TELEMETRY_DIR"], "t2_gmc_rt", task_cfg,
+    record_execution_policy(os.environ["BOOSTER_TELEMETRY_DIR"], args.task, task_cfg,
                             execution="sim" if args.mujoco else "real")
 
     if args.mujoco:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         mode = "offline" if os.getenv("BOOSTER_TELEMETRY_REPLAY") == "offline" else "online"
         hand_suffix = "_hand" if task_cfg.robot.mjcf_path.endswith("_revo2hand.xml") else ""
-        log_prefix = f"logs/mujoco_state/teleop_{timestamp}_{mode}_retarget_sim{hand_suffix}"
+        log_prefix = f"logs/mujoco_state/teleop_{timestamp}_{mode}_{input_path}_sim{hand_suffix}"
         PROJECT_DIR.joinpath("logs", "mujoco_state").mkdir(parents=True, exist_ok=True)
         task_cfg.mujoco.log_states = log_prefix
         print(f"[deploy] MuJoCo state log: {log_prefix}.npz", flush=True)

@@ -6,6 +6,7 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
+from booster_deploy.robots.t2_contract import CONTROL_JOINT_NAMES
 from booster_deploy.types import HumanFrame, RetargetFrame, clone_human_frame
 
 from .gmr import GeneralMotionRetargeting
@@ -56,6 +57,8 @@ class GMRRetargeter:
         ground_detection_mode: str = "mesh",
         use_velocity_limit: bool = False,
         source: str = "",
+        ik_config_path: str | None = None,
+        robot_xml_path: str | None = None,
     ) -> None:
 
         self.human_format = human_format
@@ -70,7 +73,23 @@ class GMRRetargeter:
             verbose=verbose,
             ground_detection_mode=ground_detection_mode,
             use_velocity_limit=use_velocity_limit,
+            ik_config=ik_config_path,
+            robot_xml_path=robot_xml_path,
         )
+        self._reference_qpos_indices = None
+        if robot_name == "t2" and self._gmr.model.nq != 7 + len(CONTROL_JOINT_NAMES):
+            model = self._gmr.model
+            root_address = int(model.joint("world_joint").qposadr[0])
+            self._reference_qpos_indices = np.asarray(
+                list(range(root_address, root_address + 7))
+                + [int(model.joint(name).qposadr[0]) for name in CONTROL_JOINT_NAMES],
+                dtype=np.intp,
+            )
+
+    def _body_qpos(self, qpos: NDArray[np.float64]) -> NDArray[np.float64]:
+        if self._reference_qpos_indices is None:
+            return qpos
+        return qpos[..., self._reference_qpos_indices]
 
     def retarget(
         self,
@@ -83,7 +102,7 @@ class GMRRetargeter:
         prepared = prepare_human_frame_for_gmr(frame, self.human_format)
         qpos = self._gmr.retarget(prepared)
         return RetargetFrame.from_qpos(
-            np.asarray(qpos, dtype=np.float64),
+            self._body_qpos(np.asarray(qpos, dtype=np.float64)),
             robot_name=self.robot_name,
             source=self.source,
             timestamp_s=timestamp_s,
@@ -93,7 +112,7 @@ class GMRRetargeter:
     def retarget_sequence(self, frames: list[HumanFrame]) -> NDArray[np.float64]:
 
         prepared = [prepare_human_frame_for_gmr(frame, self.human_format) for frame in frames]
-        return np.asarray(self._gmr.retarget_sequence(prepared), dtype=np.float64)
+        return self._body_qpos(np.asarray(self._gmr.retarget_sequence(prepared), dtype=np.float64))
 
     @property
     def last_scaled_human_frame(self) -> HumanFrame | None:

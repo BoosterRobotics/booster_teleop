@@ -234,8 +234,9 @@ previewDialog.addEventListener('cancel', ev=>{ ev.preventDefault(); closePreview
 const VIZ = [["human","ui1"],["retarget","ui2"],["sim","ui3"]];
 const LAYOUTS = [["1","ui4"],["2","ui5"],["3","ui6"],["3v","ui7"]];
 let selectedPane = null, lastStatus = null, lastOfflineError = null;
-const vizOn = {"human":true,"retarget":true,"sim":true};
-let layout = "3", cameraLocked = true;
+const smplInput = window.DASHBOARD_INPUT_PATH === 'smpl';
+const vizOn = {"human":true,"retarget":!smplInput,"sim":true};
+let layout = smplInput ? "2" : "3", cameraLocked = true;
 
 function toast(msg, bad){
   const box = document.getElementById('toast');

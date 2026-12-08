@@ -99,6 +99,7 @@
       <geom class="visual" mesh="trunk" rgba="0.847 0.847 0.847 1" />
       <geom name="trunk_collision" class="collision" type="box" size="0.08 0.1 0.125" pos="0.06 0 0.09" />
       <geom class="visual" mesh="logo" rgba="0.2078 0.2078 0.2078 1" />
+      <body name="trunk_center_link" pos="0.0583 0 0.01" />
       <body name="head_yaw_link" pos="0.0537 0 0.2174">
         <inertial pos="-2.7e-05 -0.002413 0.075111" quat="0.999513 -0.0174248 0.00101744 -0.0258577" mass="0.57676" diaginertia="0.000682053 0.000663354 0.000329593" />
         <joint name="aa_head_yaw_joint" pos="0 0 0" axis="0 0 1" range="-1.09956 1.09956" actuatorfrcrange="-22 22" armature="0.007209" />

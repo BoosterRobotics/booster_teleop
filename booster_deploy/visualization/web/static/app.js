@@ -19,12 +19,13 @@ function yawFromQuatWxyz(quat) {
   return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
 }
 
-function addBaseScene(scene) {
+function addBaseScene(scene, showGround = true) {
   scene.background = new THREE.Color(0x05070a);
   scene.add(new THREE.HemisphereLight(0xdbeafe, 0x263041, 1.6));
   const light = new THREE.DirectionalLight(0xffffff, 1.5);
   light.position.set(4, -3, 6);
   scene.add(light);
+  if (!showGround) return null;
   const grid = new THREE.GridHelper(40, 40, 0x46566e, 0x202b3a);
   grid.rotation.x = Math.PI / 2;
   grid.material.transparent = true;
@@ -390,7 +391,7 @@ class WebVisualizer {
     }
     for (const name of STREAMS) {
       const scene = new THREE.Scene();
-      const grid = addBaseScene(scene);
+      const grid = addBaseScene(scene, name !== 'retarget');
       const camera = new THREE.PerspectiveCamera(45, 1, 0.02, 200);
       const rig = name === 'human'
         ? new CameraRig(camera, this.canvas, { distance: 3.0, height: 0.3, look: -0.15 })
@@ -498,7 +499,7 @@ class WebVisualizer {
       entry.entity.update(frame);
       entry.rig.follow(entry.entity.root, entry.entity.yaw);
       const r = entry.entity.root || [0, 0, 0];
-      entry.grid.position.set(Math.round(r[0] / 5) * 5, Math.round(r[1] / 5) * 5, 0);
+      if (entry.grid) entry.grid.position.set(Math.round(r[0] / 5) * 5, Math.round(r[1] / 5) * 5, 0);
     }
     for (const name of STREAMS) this.syncVisibility(name);
     this.updateBadges(payload.status || {}, payload.errors || {});

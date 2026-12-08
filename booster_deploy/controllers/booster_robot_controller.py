@@ -45,7 +45,8 @@ from ..utils.diag_report import below_floor, format_gap, format_lat, reporter
 #: ``LATE_TICKS_PER_S`` such ticks in one second raise an alert.
 LATE_TICK_MS = 8.0
 LATE_TICKS_PER_S = 5
-from .hand_control import hand_control_active_for_state
+from .hand_control import hand_control_active_for_state, hand_type_from_env
+from .eg2_hand import EG2_CLOSED, EG2_OPEN, Eg2HandConfig, eg2_message_type, eg2_opening_from_trigger
 from ..hand_retargeting.real_hand_mapping import (
     DEFAULT_T2_REVO2_ROS_MAPPING_PATH,
     REVO2_POSITION_COMMAND_MAX_RAD,
@@ -330,6 +331,7 @@ class BoosterRobotPortal:
         ).copy()
         self._last_low_state_time = 0.0
         self.control_state = BoosterControlState.WALKING
+        self._hand_use_sim_time = use_sim_time
         self._init_hand_trigger_config()
         self.timer = CountTimer(
             self.cfg.booster.low_state_dt, use_sim_time=use_sim_time)
@@ -442,6 +444,10 @@ class BoosterRobotPortal:
 
         hand_control_enabled = _env_bool("BOOSTER_HAND_CONTROL_ENABLED", True)
         self.hand_control_enabled = hand_control_enabled
+        self.hand_type = hand_type_from_env()
+        if self.hand_type == "eg2":
+            self._init_eg2_control()
+            return
         configured_hand_control_mode = os.getenv("BOOSTER_HAND_CONTROL_MODE", "").strip().lower()
         self.hand_control_mode = configured_hand_control_mode or str(
             getattr(self.cfg.booster, "hand_control_mode", "closed")
@@ -639,6 +645,56 @@ class BoosterRobotPortal:
             self.hand_publish_rate_hz,
         )
 
+    def _init_eg2_control(self) -> None:
+        if self.hand_control_enabled and not self.remoteControlService.pico_walking_control_enabled:
+            raise ValueError("EG2 hand control requires the PICO control backend")
+        if self.hand_control_enabled and getattr(self, "_hand_use_sim_time", False):
+            raise ValueError("EG2 hand control requires real hardware; EG2 simulation is not supported")
+        self.hand_trigger_enabled = self.hand_control_enabled
+        self.hand_hold_closed = False
+        self.hand_retarget_enabled = False
+        self.hand_retarget_subscriber = None
+        self.hand_stall_recovery_enabled = False
+        self.revo2_hand_sides = ()
+        self._eg2_message_type = eg2_message_type() if self.hand_control_enabled else None
+        self._eg2_hands = {
+            side: Eg2HandConfig.from_env(side) for side in ("left", "right")
+        } if self.hand_control_enabled else {}
+        self.hand_publish_rate_hz = max(_env_float("BOOSTER_HAND_PUBLISH_RATE_HZ", 10.0), 1e-6)
+        self._last_hand_publish_s = 0.0
+        self._last_eg2_openings: dict[str, int] = {}
+        self._eg2_close_starts: dict[str, tuple[float, int]] = {}
+        self._walking_hand_close_starts = {}
+        self._hand_input_status = None
+        self._next_hand_status_s = 0.0
+        self._last_hand_commands = {}
+
+    def _publish_eg2_opening(self, side: str, opening: float) -> None:
+        config = self._eg2_hands[side]
+        message = config.make_message(self._eg2_message_type, self.publish_node, opening)
+        getattr(self, f"{side}_hand_cmd_publisher").publish(message)
+        self._last_eg2_openings[side] = message.value
+
+    def _publish_walking_eg2_commands(self, *, now_s: float) -> None:
+        published = False
+        for side in ("left", "right"):
+            if self.control_state != BoosterControlState.WALKING:
+                self._eg2_close_starts.clear()
+                break
+            publisher = getattr(self, f"{side}_hand_cmd_publisher")
+            if publisher.get_subscription_count() == 0:
+                self._eg2_close_starts.pop(side, None)
+                continue
+            start = self._eg2_close_starts.get(side)
+            if start is None:
+                start = (now_s, self._last_eg2_openings.get(side, EG2_OPEN))
+                self._eg2_close_starts[side] = start
+            progress = min(max((now_s - start[0]) / _WALKING_HAND_CLOSE_DURATION_S, 0.0), 1.0)
+            self._publish_eg2_opening(side, start[1] + progress * (EG2_CLOSED - start[1]))
+            published = True
+        if published:
+            self._last_hand_publish_s = now_s
+
     def _make_hand_command(self, names: list[str] | tuple[str, ...], position) -> Float64MultiArray:
 
         positions = [float(item) for item in position]
@@ -666,6 +722,12 @@ class BoosterRobotPortal:
             return
         now_s = time.monotonic()
         if now_s - self._last_hand_publish_s < 1.0 / self.hand_publish_rate_hz:
+            return
+        if getattr(self, "hand_type", "revo2") == "eg2":
+            for side, opening in self._last_eg2_openings.items():
+                self._publish_eg2_opening(side, opening)
+            if self._last_eg2_openings:
+                self._last_hand_publish_s = now_s
             return
         # Replay the last published targets, including any stall-recovery offset.
         # Do not derive a new pose from triggers or feedback while paused.
@@ -727,8 +789,12 @@ class BoosterRobotPortal:
         if self.control_state == BoosterControlState.WALKING:
             # Starting/re-entering Walking must not bypass the one-second ramp.
             self._walking_hand_close_starts.clear()
+            if getattr(self, "hand_type", "revo2") == "eg2":
+                self._eg2_close_starts.clear()
             self._next_walking_hand_status_s = 0.0
             self._publish_walking_hand_commands(force=True)
+            return
+        if getattr(self, "hand_type", "revo2") == "eg2":
             return
         if not (
             self.hand_trigger_enabled
@@ -825,11 +891,16 @@ class BoosterRobotPortal:
             or self.control_state != BoosterControlState.WALKING
         ):
             self._walking_hand_close_starts.clear()
+            if getattr(self, "hand_type", "revo2") == "eg2":
+                self._eg2_close_starts.clear()
             return
         if self.left_hand_cmd_publisher is None and self.right_hand_cmd_publisher is None:
             return
         now_s = time.monotonic()
         if not force and now_s - self._last_hand_publish_s < 1.0 / self.hand_publish_rate_hz:
+            return
+        if getattr(self, "hand_type", "revo2") == "eg2":
+            self._publish_walking_eg2_commands(now_s=now_s)
             return
         self._reset_hand_stall_recovery()
         for hand_side in ("left", "right"):
@@ -967,6 +1038,15 @@ class BoosterRobotPortal:
 
         left_trigger = self.remoteControlService.get_left_trigger_cmd()
         right_trigger = self.remoteControlService.get_right_trigger_cmd()
+        if getattr(self, "hand_type", "revo2") == "eg2":
+            self._eg2_close_starts.clear()
+            for side, trigger in (("left", left_trigger), ("right", right_trigger)):
+                if not self._hand_control_active():
+                    break
+                if math.isfinite(trigger):
+                    self._publish_eg2_opening(side, eg2_opening_from_trigger(trigger))
+            self._last_hand_publish_s = now_s
+            return
         left_position = _hand_position_from_trigger(
             left_trigger,
             self.left_hand_open_position,
@@ -1052,13 +1132,13 @@ class BoosterRobotPortal:
                     "Robot joystick subscription started: topic=%s",
                     self.remoteControlService.robot_joystick_topic,
                 )
-            # Walking also needs measured positions when stall recovery is off.
-            feedback_qos = QoSProfile(
-                depth=max(self.hand_stall_recovery.config.window_frames, 5),
-                reliability=ReliabilityPolicy.BEST_EFFORT,
-                history=HistoryPolicy.KEEP_LAST,
-            )
-            for side in self.revo2_hand_sides:
+            if self.revo2_hand_sides and self.hand_control_enabled:
+                feedback_qos = QoSProfile(
+                    depth=max(self.hand_stall_recovery.config.window_frames, 5),
+                    reliability=ReliabilityPolicy.BEST_EFFORT,
+                    history=HistoryPolicy.KEEP_LAST,
+                )
+            for side in self.revo2_hand_sides if self.hand_control_enabled else ():
                 topic = getattr(self, f"{side}_hand_feedback_topic")
                 low_state_node.create_subscription(
                     JointState,
@@ -1071,10 +1151,11 @@ class BoosterRobotPortal:
             # Run even before body feedback or PICO packets arrive, and retry as
             # the hand drivers finish ROS discovery. The same executor handles
             # low-state callbacks, so both paths share the publish rate limit.
-            low_state_node.create_timer(
-                1.0 / self.hand_publish_rate_hz,
-                self._publish_walking_hand_commands,
-            )
+            if self.hand_control_enabled:
+                low_state_node.create_timer(
+                    1.0 / self.hand_publish_rate_hz,
+                    self._publish_walking_hand_commands,
+                )
 
             executor = SingleThreadedExecutor()
             executor.add_node(low_state_node)
@@ -1560,7 +1641,14 @@ class BoosterRobotPortal:
                     Float64MultiArray, getattr(self, f"{side}_hand_topic"), hand_qos,
                 )
             setattr(self, f"{side}_hand_cmd_publisher", hand_publisher)
-        if self.hand_control_enabled:
+        if self.hand_type == "eg2":
+            for side in ("left", "right"):
+                config = self._eg2_hands.get(side)
+                hand_publisher = None if config is None else self.publish_node.create_publisher(
+                    self._eg2_message_type, config.topic, hand_qos,
+                )
+                setattr(self, f"{side}_hand_cmd_publisher", hand_publisher)
+        if self.hand_control_enabled and self.hand_type == "revo2":
             self.logger.info(
                 "Walking closed-hand control enabled: left=%s right=%s rate=%.1fHz",
                 self.left_hand_topic,
@@ -1595,7 +1683,7 @@ class BoosterRobotPortal:
             )
             if self.hand_trigger_enabled:
                 self.logger.warning("BOOSTER_HAND_RETARGET_CONTROL overrides PICO hand trigger publishing")
-        elif self.hand_trigger_enabled:
+        elif self.hand_trigger_enabled and self.hand_type == "revo2":
             self.logger.info(
                 "PICO hand trigger control enabled: left=%s right=%s rate=%.1fHz",
                 self.left_hand_topic,

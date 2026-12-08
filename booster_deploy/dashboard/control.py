@@ -433,10 +433,12 @@ class Controller:
             if bits[2] == 'real' and not {'--no-loop', '--wait-for-start-button'}.issubset(shlex.split(publisher)):
                 raise ValueError('The hardware offline publisher lacks the press-A single-replay safety gate; refusing to restart')
             new_publisher = self._replace_value(publisher, script, old, clip['path'])
-            worker = self._option('@booster_worker_cmd')
-            if not worker:
-                raise ValueError('The existing worker command is missing; no additional service will be started')
-            commands = {'publisher': new_publisher, 'worker': worker, 'deploy': deploy}
+            commands = {'publisher': new_publisher, 'deploy': deploy}
+            if self._option('@booster_input_path') != 'smpl':
+                worker = self._option('@booster_worker_cmd')
+                if not worker:
+                    raise ValueError('The existing worker command is missing; no additional service will be started')
+                commands['worker'] = worker
             result = self._restart('switch_trajectory', commands,
                                    {'@booster_recording': clip['path'], '@booster_publisher_cmd': new_publisher})
             if result.get('ok'):

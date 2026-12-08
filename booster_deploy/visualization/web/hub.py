@@ -18,6 +18,7 @@ from booster_deploy.retargeting.rt_zmq import (
     Reference50HzSubscriber,
 )
 from booster_deploy.utils.mjcf_path import t2_mjcf_path
+from booster_deploy.visualization.body_qpos import is_revo2_model
 from booster_deploy.visualization.revo2_combined_qpos import Revo2CombinedQposMapper
 from .frames import human_frame_payload, qpos_frame_payload, reference_frame_payload, t2_body_qpos
 from .model import build_model_manifest, compiled_mesh_bytes, geometry_bundle
@@ -41,12 +42,11 @@ class WebVisualizationHub:
         self.execution = execution
         self.model_path = t2_mjcf_path(self.repo_root)
         body_model_path = self.model_path.with_name("t2_31dof_fc.xml")
+        self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
         self.hand_mapper = (
             Revo2CombinedQposMapper(body_xml_path=body_model_path, combined_xml_path=self.model_path)
-            if self.model_path != body_model_path else None
+            if is_revo2_model(self.model) else None
         )
-        self.model = (self.hand_mapper.combined_model if self.hand_mapper is not None
-                      else mujoco.MjModel.from_xml_path(str(self.model_path)))
         self.manifest = build_model_manifest(self.model)
         self.manifest["geometry"] = self._geometry_url()
         self.store = LatestFrameStore(stale_after_s=0.5)
@@ -207,7 +207,7 @@ class WebVisualizationHub:
                     continue
                 raw = decode_sim_snapshot(parts[-1])
                 qpos = raw["qpos"]
-                if self.execution == "real" and self.hand_mapper is not None:
+                if qpos.size == 38 and self.model.nq != 38:
                     qpos = t2_body_qpos(self.model, qpos)
                 self.store.publish(
                     "sim",
@@ -219,7 +219,9 @@ class WebVisualizationHub:
                     self.store.publish(
                         "sim_reference",
                         qpos_frame_payload(
-                            self.model, data, raw["reference_qpos"],
+                            self.model, data, (t2_body_qpos(self.model, raw["reference_qpos"])
+                                if raw["reference_qpos"].size == 38 and self.model.nq != 38
+                                else raw["reference_qpos"]),
                             seq=raw["seq"], sample_ns=raw["sample_ns"],
                         ),
                     )
@@ -311,11 +313,11 @@ class WebVisualizationHub:
                     result['status'][name]['display'] = 'frozen'
         control = state.get('control_state') or {}
         active = control.get('state') in {'tracking', 'tracking_paused'}
-        # Sim has no Booster low-state/control reporter: its existing deploy
-        # phase is inference/paused. Never use robot_mode or low-state freshness
-        # as a rendering prerequisite, and never treat a standby frame as active.
-        if (state.get('session') or {}).get('mode') == 'sim':
-            active = active or control.get('state') in {'inference', 'paused'}
+        # Fresh MuJoCo frames are authoritative for explicit simulation sessions;
+        # policy diagnostics may report inference Hz without a control phase.
+        # Real and unknown sessions retain their tracking-state gate.
+        if session.get('mode') == 'sim':
+            active = True
         now = time.monotonic()
         if not active:
             self._idle_at = now

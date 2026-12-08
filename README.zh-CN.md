@@ -14,11 +14,21 @@
     cat /etc/image-version
     ```
 4. PICO校准: 请确保正确将体感追踪器佩戴在**双脚脚踝前侧**，并且避免衣物遮挡追踪器, 建议全程**提起裤脚或拉平褶皱**, 双脚并拢, 确保环境中**没有光斑干扰**
+5. ⭐ **<span style="color: #b91c1c;">本项目提供了独立APP，可实现PICO端的一键部署，极大简化适配流程。获取及使用方式见文档</span>**
+[PICO遥操作SOP（APK版本） 中文](docs/ZH/PICO遥操作SOP（APK版本）中文.md)
 
 # T2 模型说明
 
-PICO 和 Noitom 均使用 **M0-1010**（`t2_gmc_rt`），输入为 `retarget`，动作残差基准为 `command`。
-策略在参考关节位置上叠加经缩放的 31 关节动作残差。
+模型位于 `booster_deploy/assets/models/`。请按任务选择模型和输入路径：残差策略把模型输出叠加到重定向参考位姿，多模态策略叠加到固定默认位姿，二者不能直接互换文件。
+
+| 模型版本 | 动作基准 | 策略输入 | 对应任务 |
+| --- | --- | --- | --- |
+| BoosterTeleop-residual-261010 | `command` | `retarget` | `t2_gmc_rt` |
+| BoosterTeleop-multimodal-261120 | `default` | `retarget`和`smpl` | `t2_gmc_multimodal_rt` |
+
+此版本将M0-1010(对应模型文件 `model_gmc_release_1010.onnx`)重命名成BoosterTeleop-residual-261010。
+
+多模态模型在一个 ONNX 中包含两个编码器与共享动作解码器，仅执行所选编码器。Noitom 输入时 仅支持 `retarget`。
 
 # 环境配置
 本项目使用uv与配套脚本执行在板载机与上位机的一键安装, 需要保证网络环境良好:
@@ -69,9 +79,12 @@ bash scripts/teleop_tmux.sh
 | **运行位置**（`choose deployment machine`） | `1` 上位机（Linux x86_64），只运行仿真；`2` 机器人板载机（Linux AArch64），可运行仿真或真机。 |
 | **输入设备**（`choose input source`） | `1` Noitom 动捕服（`Mocap`）；`2` PICO。离线时按录制来源选择，而不是按当前连接的设备选择。 |
 | **运行模式**（`choose deployment mode`） | `1` 仿真（`Simulation`），先验证重定向；`2` 真机（`Real robot`），仿真验证通过、机器人进入步态模式并稳定站立后再选。上位机自动使用仿真。 |
-| **输入方式**（`choose input timeline`） | `1` 在线（`Online`），读取设备实时数据；`2` 离线（`Offline`），回放已有录制，无需连接动捕设备。 |
+| **输入时间线**（`choose input timeline`） | `1` 在线（`Online`），读取设备实时数据；`2` 离线（`Offline`），回放已有录制，无需连接动捕设备。 |
+| **策略输入方式** | PICO 可选择 `1` 人体 SMPL 或 `2` 机器人重定向；Noitom 固定使用重定向。 |
+| **策略任务** | 在输入方式之后选择兼容任务：重定向可选残差或多模态策略；SMPL 仅提供多模态策略。 |
 | **轨迹录制**（`traj recording for this session`） | PICO 在线或 Noitom 板载在线时显示。`1` 关闭（默认）；`2` 开启。见下方的[数据录制与回放说明](#数据录制与回放)。 |
-| **手部控制** | 是否控制真机灵巧手：`1` 开启，`2` 关闭。 |
+| **手部控制** | 是否启用末端控制及模型：`1` 开启，`2` 关闭。 |
+| **PICO 末端执行器** | `1` Revo2 灵巧手；`2` EG2 夹爪。 |
 
 - **离线回放**：启动时不询问文件路径。默认按修改时间选取最新的兼容录制：PICO 使用 `logs/pico_raw/` 下的原始 `.npz`，Noitom 使用 `logs/mocap_raw/` 下的 PN-Link `.bvh`。没有兼容录制时会报错；可加 `--recording PATH` 指定与所选设备匹配的文件。
 - **Noitom 在线**：如果没有预先配置 IP，后续还会询问 `Mocap local IP`（当前运行机器上连接动捕服网络的网卡 IP）和 `Mocap server IP`（动捕服配置的 IP）。
@@ -141,7 +154,7 @@ bash scripts/teleop_tmux.sh onboard mocap real
 
 在主入口开启 `traj` 录制（或传入 `--record on`）。开启后不会自动录制：
 
-- **PICO**：用 **PICO 控制器**，同时按住左右扳机再按 `X` 开始、再按 `Y` 停止并保存。原始 NPZ 默认写入 `logs/pico_raw/`。
+- **PICO**：用 **PICO 控制器**，按住左右扳机并按 `X` 开始, 再次按 `X` 后停止并保存；长按不会重复切换。`Y` 始终用于暂停/恢复，即使两个夹爪均闭合。原始 NPZ 默认写入 `logs/pico_raw/`。
 - **Noitom**：用**机器人遥控器**，按住 `LT` 和 `RT`，按 `X` 开始、按 `Y` 停止并保存。原始 PN-Link BVH 默认写入 `logs/mocap_raw/`。
 
 可用 `--record-dir DIR` 修改输出目录。

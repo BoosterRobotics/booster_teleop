@@ -13,6 +13,15 @@ def output(identity,**facts):
     return record('postprocess',identity=identity,source_channel=identity.get('source_channel'),**facts)
 
 
+def blend_frames(left,right,result,weight,**parameters):
+    from dataclasses import replace
+    lineage=identity('blend',[left.identity,right.identity],weight=weight,parameters=parameters)
+    sources=tuple(dict.fromkeys(left.source_ids+right.source_ids))
+    output(lineage,source_ids=sources,joints_local=result.joints_local,
+        root_quat_w=result.root_quat_w,wrist_local_rot=result.wrist_local_rot,local_rot=result.local_rot)
+    return replace(result,source_ids=sources,identity=lineage)
+
+
 def reference_window(frames,kind,measurement,*,live_parent=None):
     from dataclasses import replace
     parent=dict(kind='measurement',**measurement)

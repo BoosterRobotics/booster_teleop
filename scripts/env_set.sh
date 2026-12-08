@@ -166,6 +166,15 @@ fi
 case "$_ENV_SET_MODE" in 1) _ENV_SET_MODE=mocap ;; 2) _ENV_SET_MODE=pico ;; 3) _ENV_SET_MODE=offline ;; esac
 case "$_ENV_SET_MODE" in mocap|pico|offline) ;; *) _env_set_fail "mode must be mocap, pico, or offline"; _env_set_cleanup; return 1 ;; esac
 
+export BOOSTER_HAND_TYPE="${BOOSTER_HAND_TYPE:-revo2}"
+case "$BOOSTER_HAND_TYPE" in
+    revo2) ;;
+    eg2)
+        [[ "$_ENV_SET_MODE" != mocap ]] || { _env_set_fail "EG2 requires PICO, not Noitom"; _env_set_cleanup; return 1; }
+        ;;
+    *) _env_set_fail "BOOSTER_HAND_TYPE must be revo2 or eg2"; _env_set_cleanup; return 1 ;;
+esac
+
 [[ "$(uname -s)" == Linux ]] || { _env_set_fail "Linux is required"; _env_set_cleanup; return 1; }
 if [[ "$_ENV_SET_ROLE" == host ]]; then
     [[ "$(uname -m)" == x86_64 ]] || { _env_set_fail "Host requires x86_64"; _env_set_cleanup; return 1; }
@@ -223,7 +232,9 @@ export BOOSTER_HAND_RETARGET_PORT=5558 BOOSTER_HAND_RETARGET_TOPIC=hand_retarget
 export BOOSTER_ROBOT_JOYSTICK_TOPIC="${BOOSTER_ROBOT_JOYSTICK_TOPIC:-/remote_controller_state}"
 export BOOSTER_ROBOT_JOYSTICK_STALE_TIMEOUT="${BOOSTER_ROBOT_JOYSTICK_STALE_TIMEOUT:-0.5}"
 export BOOSTER_HAND_PUBLISH_RATE_HZ=50 BOOSTER_HAND_TRIGGER_EPS=0.01
-if [[ "$_ENV_SET_MODE" == pico ]]; then
+if [[ "$BOOSTER_HAND_TYPE" == eg2 ]]; then
+    unset BOOSTER_HAND_OPEN_POSITION BOOSTER_HAND_CLOSED_POSITION
+elif [[ "$_ENV_SET_MODE" == pico ]]; then
     export BOOSTER_HAND_OPEN_POSITION="${BOOSTER_HAND_OPEN_POSITION:-0,1.3089969389957472,0,0,0,0}"
     export BOOSTER_HAND_CLOSED_POSITION="${BOOSTER_HAND_CLOSED_POSITION:-1.4835298641951802,1.3089969389957472,1.4835298641951802,1.7453292519943296,1.7453292519943296,1.7453292519943296}"
 else
@@ -262,6 +273,9 @@ else
     export BOOSTER_HAND_TRIGGER_CONTROL=0 BOOSTER_HAND_RETARGET_CONTROL=0
     unset BOOSTER_HAND_MAPPING_CONFIG
 fi
+if [[ "$BOOSTER_HAND_TYPE" == eg2 ]]; then
+    export BOOSTER_HAND_TRIGGER_CONTROL=0 BOOSTER_HAND_RETARGET_CONTROL=0 BOOSTER_VLA_HAND_CONTROL=0
+fi
 case "$BOOSTER_REMOTE_CONTROL_BACKEND" in
     auto|keyboard|joystick|joystick-robot|pico) ;;
     *) _env_set_fail "unsupported BOOSTER_REMOTE_CONTROL_BACKEND: $BOOSTER_REMOTE_CONTROL_BACKEND"; _env_set_cleanup; return 1 ;;
@@ -277,6 +291,17 @@ if [[ "$_ENV_SET_ROLE" == onboard ]]; then
     fi
     [[ -f "$_ENV_SET_ROS_SETUP" ]] || { _env_set_fail "Missing $_ENV_SET_ROS_SETUP"; _env_set_cleanup; return 1; }
     _env_set_source_file "$_ENV_SET_ROS_SETUP" || { _env_set_cleanup; return 1; }
+    if [[ "$BOOSTER_HAND_TYPE" == eg2 ]]; then
+        case "${BOOSTER_HAND_CONTROL_ENABLED:-1}" in
+            0|false|off|no) ;;
+            *)
+                _ENV_SET_ROS_SETUP="${BOOSTER_HAND_ROS_SETUP:-/opt/booster/BoosterHal/hand/inspire-control-ros2-interface/install/setup.bash}"
+                if [[ -n "${ZSH_VERSION:-}" ]]; then _ENV_SET_ROS_SETUP="${_ENV_SET_ROS_SETUP%.bash}.zsh"; fi
+                [[ -f "$_ENV_SET_ROS_SETUP" ]] || { _env_set_fail "Missing EG2 ROS overlay: $_ENV_SET_ROS_SETUP"; _env_set_cleanup; return 1; }
+                _env_set_source_file "$_ENV_SET_ROS_SETUP" || { _env_set_cleanup; return 1; }
+                ;;
+        esac
+    fi
     # Use the onboard bridge profile for every ROS process.  Fast DDS renamed
     # this variable, so export both the current and legacy spellings.
     export FASTRTPS_DEFAULT_PROFILES_FILE=/opt/booster/config/dds_configs/single-board_configs/fastdds_profile_bridge.xml

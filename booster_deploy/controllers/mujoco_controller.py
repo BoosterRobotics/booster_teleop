@@ -60,6 +60,19 @@ class MujocoController(BaseController):
                 if self.mj_model.geom_contype[i] == 1:
                     self.mj_model.geom_conaffinity[i] = 0
         self.decimation = self.cfg.mujoco.decimation
+        # EG2 has no measured gripper state here: display its nominal pose only.
+        self._eg2_joint_names = {
+            f"{side}_joint{index}" for side in ("left", "right") for index in range(1, 7)
+            if mujoco.mj_name2id(self.mj_model, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_joint{index}") >= 0
+        }
+        self._eg2_qpos_ids = np.asarray([
+            int(self.mj_model.joint(name).qposadr[0]) for name in sorted(self._eg2_joint_names)
+        ], dtype=np.int32)
+        self._eg2_dof_ids = np.asarray([
+            int(self.mj_model.joint(name).dofadr[0]) for name in sorted(self._eg2_joint_names)
+        ], dtype=np.int32)
+        if self._eg2_joint_names:
+            logger.info("EG2 grippers are displayed at nominal static positions; no gripper feedback is available")
         self._body_joint_qposadr, self._body_joint_dofadr = self._resolve_robot_joint_addresses()
         self._actuator_by_joint_name = self._build_actuator_joint_map()
         self._body_actuator_ids = self._resolve_body_actuator_ids()
@@ -187,19 +200,13 @@ class MujocoController(BaseController):
                 continue
             actuator_ids.append(int(actuator_id))
         if missing:
-            if int(self.mj_model.nu) >= self.robot.num_joints:
-                logger.warning(
-                    "MuJoCo body actuator names missing for %s; falling back to first %d actuators",
-                    ", ".join(missing),
-                    self.robot.num_joints,
-                )
-                return np.arange(self.robot.num_joints, dtype=np.int32)
             raise ValueError(f"Missing MuJoCo actuators for robot joints: {missing}")
         return np.asarray(actuator_ids, dtype=np.int32)
 
     def _resolve_hand_actuator_map(self) -> dict[str, int]:
         body_joints = set(self.robot.cfg.joint_names)
         result: dict[str, int] = {}
+        body_joints.update(self._eg2_joint_names)
         for actuator_id in range(int(self.mj_model.nu)):
             joint_id = int(self.mj_model.actuator_trnid[actuator_id, 0])
             joint_name = None
@@ -216,6 +223,7 @@ class MujocoController(BaseController):
 
     def _resolve_hand_qpos_map(self) -> dict[str, int]:
         body_joints = set(self.robot.cfg.joint_names)
+        body_joints.update(self._eg2_joint_names)
         result: dict[str, int] = {}
         for joint_id in range(int(self.mj_model.njnt)):
             joint_name = mujoco.mj_id2name(self.mj_model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
@@ -332,6 +340,12 @@ class MujocoController(BaseController):
                 value = float(position)
                 self._set_hand_joint_qpos(qpos, joint_name, value)
                 self._apply_revo2_coupled_distal_qpos(qpos, joint_name, value)
+
+    def _hold_eg2_display_joints(self) -> None:
+        """Freeze only unmeasured EG2 joints; leave body dynamics unchanged."""
+        self.mj_data.qpos[self._eg2_qpos_ids] = self.mj_model.qpos0[self._eg2_qpos_ids]
+        self.mj_data.qvel[self._eg2_dof_ids] = 0.0
+        self.mj_data.qacc[self._eg2_dof_ids] = 0.0
 
     def _coerce_model_qpos(self, qpos: np.ndarray) -> np.ndarray:
         qpos = np.asarray(qpos, dtype=np.float64).reshape(-1)
@@ -686,6 +700,9 @@ class MujocoController(BaseController):
             if self._mujoco_link_debug is not None:
                 self._mujoco_link_debug.apply_configured_force(self.mj_data)
             mujoco.mj_step(self.mj_model, self.mj_data)
+            self._hold_eg2_display_joints()
+        if self._eg2_qpos_ids.size:
+            mujoco.mj_forward(self.mj_model, self.mj_data)
 
         self._record_generalized_csv_logs()
 

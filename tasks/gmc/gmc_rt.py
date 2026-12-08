@@ -466,6 +466,10 @@ class GmcRtPolicyCfg(PolicyCfg):
 
 class GmcRtPolicy(Policy):
 
+    @staticmethod
+    def _make_onnx_session(model_path):
+        return _make_onnx_session(model_path)
+
     def __init__(self, cfg: GmcRtPolicyCfg, controller: BaseController):
 
         super().__init__(cfg, controller)
@@ -488,7 +492,7 @@ class GmcRtPolicy(Policy):
         )
 
         onnx_path = resolve_project_path(self.cfg.onnx_model_path or self.cfg.checkpoint_path)
-        self._session = _make_onnx_session(str(onnx_path))
+        self._session = self._make_onnx_session(str(onnx_path))
         inputs = self._session.get_inputs()
         if len(inputs) != 2:
             raise ValueError(

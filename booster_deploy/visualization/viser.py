@@ -48,12 +48,14 @@ class ViserViewerAdapter:
         camera_elevation: float | None = None,
         camera_distance: float | None = None,
         camera_follow: bool = False,
+        show_ground: bool = True,
     ):
         self.model = model
         self.data = data
         self._running = True
         self._show_joint_axes = show_joint_axes
         self._show_pause_control = bool(show_pause_control)
+        self._show_ground = bool(show_ground)
 
 
         self.server = viser.ViserServer(host=host, port=port, label=label)
@@ -102,15 +104,15 @@ class ViserViewerAdapter:
             )
 
     def _setup_scene(self):
-        self.server.scene.add_grid(
-            name="/ground",
-            # Infinite grid so a walking robot cannot step off the visible floor.
-            width=80.0,
-            height=80.0,
-            cell_size=1.0,
-            cell_thickness=1.0,
-            infinite_grid=True,
-        )
+        if self._show_ground:
+            self.server.scene.add_grid(
+                name="/ground",
+                width=80.0,
+                height=80.0,
+                cell_size=1.0,
+                cell_thickness=1.0,
+                infinite_grid=True,
+            )
         self.server.scene.add_frame(
             name="/origin",
             axes_length=0.5,

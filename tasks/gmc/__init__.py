@@ -48,7 +48,7 @@ class T2GmcRtControllerCfg(ControllerCfg):
         self.policy.command_num_future_frames = 10
         self.policy.command_frame_interval = 0
         self.policy.action_offset_source = "command"
-        self.policy.onnx_model_path = "booster_deploy/assets/models/model_gmc_release_1010.onnx"
+        self.policy.onnx_model_path = "booster_deploy/assets/models/BoosterTeleop-residual-261010.onnx"
 
 
 register_task("t2_gmc_rt", T2GmcRtControllerCfg())

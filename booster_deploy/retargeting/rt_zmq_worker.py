@@ -401,6 +401,7 @@ def build_realtime_retarget_worker_config(
     *,
     target_fps: float = 50.0,
     robot_name: str = "g1",
+    task: str = "t2_gmc_rt",
     actual_human_height: float | None = None,
     solver: str = "daqp",
     ground_detection_mode: str = "mesh",
@@ -422,6 +423,7 @@ def build_realtime_retarget_worker_config(
     return RealtimeRetargetConfig(
         target_fps=float(target_fps),
         robot_name=robot_name,
+        task=task,
         actual_human_height=actual_human_height,
         solver=solver,
         ground_detection_mode=ground_detection_mode,

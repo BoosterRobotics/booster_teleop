@@ -5,6 +5,7 @@
   const DEFAULT_LANGUAGE = 'zh';
   const messages = {
   "zh": {
+    "state_inference": "策略推理中",
     "replay_stopped": "已复位 · 等待下一轮 A",
     "shutdown_exiting": "正在退出",
     "shutdown_draining": "正在保存日志 / 等待写入完成",
@@ -83,7 +84,7 @@
     "ui38": "等待数据",
     "ui39": "视角锁定",
     "ui40": "视角自由",
-    "ui41": "关闭被拒绝：需要新鲜实测 mode 0(Damping)/1(PVT)/2(Walking)，3/未知不允许",
+    "ui41": "关闭被拒绝：Damping(0)、PVT(1)、Walking(2) 均允许，但必须有 2 秒内的 SDK 实测模式。模式为 Custom(3)、反馈缺失或过期时不能关闭；请检查 deploy 心跳和模式查询。顶部行走/遥操标签不代表实测模式。",
     "ui42": "确认关闭整套遥操？\n\n",
     "ui43": "1. 导出诊断摘要 + 各 进程窗格 日志\n",
     "ui44": "2. 停止 deploy / worker / publisher / viewers\n",
@@ -340,6 +341,7 @@
     "shutdown_teardown_failed": "tmux 会话关闭失败"
   },
   "en": {
+    "state_inference": "inference",
     "replay_stopped": "Reset · waiting for next A",
     "shutdown_exiting": "Exiting teleoperation",
     "shutdown_draining": "Saving logs / draining",
@@ -418,7 +420,7 @@
     "ui38": "Waiting for data",
     "ui39": "Camera locked",
     "ui40": "Camera unlocked",
-    "ui41": "Shutdown refused: fresh observed mode 0 (Damping), 1 (PVT), or 2 (Walking) required; mode 3/unknown is forbidden",
+    "ui41": "Shutdown refused: Damping (0), PVT (1), and Walking (2) are allowed only with an SDK mode observation from the last 2 seconds. Custom (3), missing or stale feedback blocks shutdown; check the deploy heartbeat and mode query. The Walking/Tracking label is not a measured robot mode.",
     "ui42": "Shut down the entire teleoperation stack?\n\n",
     "ui43": "1. Export diagnostics and pane logs\n",
     "ui44": "2. Stop deploy / worker / publisher / viewers\n",

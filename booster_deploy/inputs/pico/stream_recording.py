@@ -8,7 +8,7 @@ publisher without touching the SDK.
 
 Recording is driven by the shared chord detector
 (:class:`booster_deploy.inputs.pico.recording.RecordingChordDetector`): hold both
-triggers and press X to start, hold both and press Y to stop. Every stop writes
+triggers and press X to start; release X and press it again to stop. Every stop writes
 one NPZ (``<prefix>_<timestamp>.npz``) and the recorder keeps listening, so a
 session can capture several clips.
 """
@@ -187,13 +187,11 @@ class PicoRawStreamRecorder:
                     f" triggers={control.left_trigger:.2f}/{control.right_trigger:.2f}",
                     flush=True,
                 )
-            if "c" in events and self.clip is None:
-                self.start_clip(reason="chord")
-            elif "x" in events and self.clip is not None:
-                saved = self.stop_clip(reason="chord")
-                if saved is None:
-                    self.chord.reset()
-                return saved
+            if "toggle" in events:
+                if self.clip is None:
+                    self.start_clip(reason="chord")
+                else:
+                    return self.stop_clip(reason="chord")
             return None
         if kind != "body" or self.clip is None:
             return None
@@ -229,7 +227,7 @@ class PicoRawStreamRecorder:
         return self._finish_clip()
 
     def _poll_keyboard(self) -> None:
-        """Dashboard keystrokes: 'x' start, 'y' stop -- identical to the chords."""
+        """Dashboard keystrokes: 'x' starts and 'y' stops recording explicitly."""
         if self._stdin is None:
             return
         import select as _select
@@ -439,7 +437,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     print(
         f"[record] ready | source={args.endpoint}/{args.topic} output_dir={recorder.output_dir} "
-        "| hold both triggers + X to start, hold both + Y to stop",
+        "| hold both triggers + X to toggle recording (release X between presses)",
         flush=True,
     )
     recorder.run_forever()
