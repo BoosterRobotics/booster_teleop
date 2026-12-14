@@ -109,8 +109,14 @@ _env_set_start_service() {
         else
             _env_set_check_elf "$service_bin" "$service_arch" RoboticsServiceProcess 1 || return 1
             echo "Starting RoboticsServiceProcess: $service_bin"
-            (cd "$service_root" && LD_LIBRARY_PATH="$library_path" QT_QPA_PLATFORM=offscreen \
-                nohup "$service_bin" >"$service_log" 2>&1 </dev/null &) || return 1
+            if [[ "${6:-}" == --redirect-pico-launcher-output ]]; then
+                # The collection launcher waits for this SSH channel to close.
+                (cd "$service_root" && LD_LIBRARY_PATH="$library_path" QT_QPA_PLATFORM=offscreen \
+                    nohup "$service_bin" &) >"$service_log" 2>&1 </dev/null || return 1
+            else
+                (cd "$service_root" && LD_LIBRARY_PATH="$library_path" QT_QPA_PLATFORM=offscreen \
+                    nohup "$service_bin" >"$service_log" 2>&1 </dev/null &) || return 1
+            fi
         fi
         for attempt in {1..40}; do
             _env_set_service_ready "$service_host" "$service_port" && break
@@ -382,7 +388,9 @@ CHECK_ENDPOINT
     case "$_ENV_SET_SERVICE_AUTOSTART" in
         1|true|TRUE|yes|YES|on|ON)
             _ENV_SET_SERVICE_AUTOSTART=1
-            _env_set_start_service "$ROBOTICS_SERVICE_ROOT" "$BOOSTER_ROBOTICS_SERVICE_HOST" "$BOOSTER_ROBOTICS_SERVICE_PORT" "$BOOSTER_ROBOTICS_SERVICE_LOG" "$LD_LIBRARY_PATH" || { _env_set_cleanup; return 1; }
+            _env_set_start_service "$ROBOTICS_SERVICE_ROOT" "$BOOSTER_ROBOTICS_SERVICE_HOST" \
+                "$BOOSTER_ROBOTICS_SERVICE_PORT" "$BOOSTER_ROBOTICS_SERVICE_LOG" "$LD_LIBRARY_PATH" \
+                "${5:-}" || { _env_set_cleanup; return 1; }
             ;;
         0|false|FALSE|no|NO|off|OFF) _ENV_SET_SERVICE_AUTOSTART=0 ;;
         *) _env_set_fail "BOOSTER_PICO_AUTOSTART_SERVICE must be 1/0 or true/false"; _env_set_cleanup; return 1 ;;

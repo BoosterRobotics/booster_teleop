@@ -36,10 +36,12 @@ class WebVisualizationHub:
         source_kind: str = "pico",
         execution: str | None = None,
         sim_endpoint: str | None = None,
+        input_path: str = "retarget",
     ) -> None:
         self.repo_root = Path(repo_root)
         self.source_kind = str(source_kind)
         self.execution = execution
+        self.show_retarget = input_path != "smpl"
         self.model_path = t2_mjcf_path(self.repo_root)
         body_model_path = self.model_path.with_name("t2_31dof_fc.xml")
         self.model = mujoco.MjModel.from_xml_path(str(self.model_path))
@@ -107,6 +109,8 @@ class WebVisualizationHub:
             ("sim", self._sim_loop),
         )
         for name, target in targets:
+            if name == "retarget" and not self.show_retarget:
+                continue
             thread = threading.Thread(
                 target=self._guarded(name, target), name=f"webviz-{name}", daemon=True
             )
@@ -330,7 +334,7 @@ class WebVisualizationHub:
             result['streams'].pop('sim_reference', None)
         else:
             result['status']['sim']['display'] = 'echo'
-        if 'retarget' not in result['streams']:
+        if self.show_retarget and 'retarget' not in result['streams']:
             result['streams']['retarget'] = self.default_frame
             result['status']['retarget'] = {'display': 'default', 'stale': False, 'age_s': 0}
         for status in result['status'].values():

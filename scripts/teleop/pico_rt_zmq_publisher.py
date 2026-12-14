@@ -28,10 +28,14 @@ def main() -> None:
     )
     parser.add_argument("--xr-poll-hz", type=float, default=50.0, help="SDK polling rate in polling mode.")
     parser.add_argument(
+        "--recording-event-bind",
+        help="Publish data collection events from Left Grip + A/B/X/Y.",
+    )
+    parser.add_argument(
         "--control-chord-mask",
         action="store_true",
         help=(
-            "Mask trigger+X/Y recording chords out of pico_rt.control when recording from "
+            "Mask the both-triggers + X recording chord out of pico_rt.control when recording from "
             "pico_rt.raw. A/B are never masked."
         ),
     )
@@ -52,6 +56,7 @@ def main() -> None:
             poll_hz=args.xr_poll_hz,
             control_chord_mask=args.control_chord_mask,
             raw_bind=args.raw_bind,
+            recording_event_bind=args.recording_event_bind,
         )
     )
     print(

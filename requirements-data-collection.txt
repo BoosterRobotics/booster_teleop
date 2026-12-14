@@ -1,0 +1,6 @@
+# Standalone upper-computer T2 exporter; no Torch or LeRobot runtime dependency.
+numpy==2.2.6
+pyzmq==27.1.0
+opencv-python-headless==4.12.0.88
+av==15.1.0
+pyarrow==21.0.0

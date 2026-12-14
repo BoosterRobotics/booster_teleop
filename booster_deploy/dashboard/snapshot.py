@@ -12,6 +12,7 @@ render as an em dash instead of raising.
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -156,6 +157,12 @@ class Dashboard:
         self.session = name
         return name
 
+    @property
+    def input_path(self) -> str:
+        session = self.session_name
+        configured = self.tmux.option(session, "@booster_input_path") if session else None
+        return configured or os.getenv("BOOSTER_TELEMETRY_INPUT_PATH", "retarget")
+
     def ensure_diag_dir(self) -> Path | None:
         if self.diag.diag_dir and self.diag.diag_dir.is_dir():
             return self.diag.diag_dir
@@ -183,7 +190,8 @@ class Dashboard:
 
         panes = self._panes(session, records, now_mono, tail_lines) if alive else []
         record_option = self.tmux.option(session, "@booster_live_record") if alive else None
-        pipeline = self._pipeline(records, now_mono, live_record=record_option)
+        input_path = self.input_path
+        pipeline = self._pipeline(records, now_mono, live_record=record_option, input_path=input_path)
         session_mode = self.tmux.option(session, "@booster_session_mode") if alive else None
         control = self._control(records, session_mode=session_mode)
         alerts = self._alerts(panes, pipeline, ports, alive, now)
@@ -203,6 +211,7 @@ class Dashboard:
             "viz": [
                 {"name": label, "route": route, "port": port, "up": bool(ports.get(f"viz_{key}"))}
                 for (label, route, port), key in zip(VIZ_ROUTES, ("human", "robot", "sim"))
+                if input_path != "smpl" or key != "robot"
             ],
             # Discrete operator events (PICO A/Y/B/X) echoed by the control process.
             "keys": list(reversed(self.diag.events))[:12],
@@ -315,10 +324,12 @@ class Dashboard:
         return {}
 
     def _pipeline(self, records: dict[str, dict[str, Any]], now_mono=None,
-                  *, live_record: str | None = None) -> list[dict[str, Any]]:
+                  *, live_record: str | None = None, input_path: str = "retarget") -> list[dict[str, Any]]:
         now_mono = time.monotonic() if now_mono is None else now_mono
         rows: list[dict[str, Any]] = []
         for key, label, role, primary, secondary in STAGES:
+            if key == "retarget" and input_path == "smpl":
+                continue
             record = self._record_for_role(records, role)
             is_record = key == "record"
             if is_record and (live_record == "off" or (live_record != "on" and not record)):

@@ -172,6 +172,216 @@ bash scripts/teleop_tmux.sh host mocap sim --replay offline --recording /path/to
 省略 `--recording` 时，启动器从 `logs/pico_raw`（PICO）或 `logs/mocap_raw`（Noitom）
 选取最新的兼容片段。用 `--dry-run` 可仅打印命令，不启动 tmux，也不访问硬件。
 
+# 遥操数采
+
+数采是遥操的可选扩展，沿用上述设备连接、校准、重定向和状态机。
+一键脚本通过 SSH 启动机器人端 multimodal 261120 控制和数据 bridge，随后自动打开
+上位机数采页 `http://127.0.0.1:8090/`。默认只启动数采页所需的服务。
+独立的 **T2 Robot Shell** 会进入机器人项目目录，并显示查看 tmux 日志的命令。
+
+开始数采前，先按输入设备完成对应的遥操配置与校准：
+
+- [PICO 配置、软件安装与校准连接](#pico-的配置)
+- [Noitom 动捕服网络配置与校准](#动捕服的网络配置)
+
+数采期间有两套**互相独立**的状态机：机器人遥操状态和 exporter 的 episode 录制状态。
+
+```text
+机器人：行走 ── A ──→ 遥操 ── Y ──→ 暂停 ── Y ──→ 遥操 ── B ──→ 行走
+录制：  READY/IDLE ──开始──→ RECORDING ──停止并保存──→ READY/IDLE
+                                  └──丢弃──→ READY/IDLE
+```
+
+用 PICO 手柄或 Noitom 的机器人遥控器 **A / Y / B** 进入遥操、暂停或恢复、返回行走。使用重定向输入时，可在 Walking 中按 **X** 复位重定向。
+在 8090 数采页用 episode 按钮开始、保存或丢弃录制。结束时先按 **B** 返回 Walking，
+再点击 **Stop robot teleop**。上位机保存当前数据，机器人通过 SSH 执行正常停机流程。
+
+## 安装数采环境
+
+首次使用时，在机器人和上位机各自的项目根目录执行对应的命令。
+
+在 T2 板载机（Linux AArch64）上准备 Onboard 遥操环境。机器人需已安装 Booster ROS 2 接口。
+
+```bash
+bash scripts/install_env.sh --role onboard --yes
+```
+
+在 Linux x86_64 桌面上位机安装 Collector 环境。安装脚本会创建 Python 3.12 虚拟环境、
+同步 `requirements-data-collection.txt` 中的依赖并检查 exporter。
+
+```bash
+bash scripts/install_env.sh --role collector --yes
+```
+
+默认路径为 `~/.venvs/booster_data_collection`。使用自定义路径时，安装前设置并导出
+`BOOSTER_DATA_ENV`，启动数采时使用同一变量。可在上位机运行
+`bash scripts/data_collection/check_env.sh` 复查环境。下面的 PICO 和 Noitom 数采命令均在上位机运行。
+
+## PICO 数采
+
+```bash
+bash scripts/start_t2_data_collection_oneclick.sh \
+  --robot-ip 192.168.10.102 --input-source pico \
+  --task-prompt "拿起桌上的杯子"
+```
+
+## Noitom 动捕服数采
+
+```bash
+bash scripts/start_t2_data_collection_oneclick.sh \
+  --robot-ip 192.168.10.102 --input-source mocap \
+  --mocap-server-ip 192.168.10.199 \
+  --task-prompt "拿起桌上的杯子"
+```
+
+将示例地址替换为机器人 IP 和动捕服 PN-Link 服务端 IP。动捕服使用独立网卡时，
+可用 `--mocap-local-ip` 指定机器人用于收包的网卡地址。一键入口通过 SSH 同步代码。
+如果机器人上已有预期版本，可加 `--no-sync`。
+
+## 部署、监控与录制
+
+1. 一键命令会自动打开 `http://127.0.0.1:8090/`。PICO 和 Noitom 都使用
+   `t2_gmc_multimodal_rt`，输入分别是 900 维 SMPL 和 680 维重定向后的机器人参考。
+   若需原来的网页选模和遥操看板，在一键命令前加 `BOOSTER_MODEL_SELECTION=web`，
+   再在 **部署模型** 中选择 **BoosterTeleop multimodal 261120** 并点击 **启动部署**。
+2. 检查相机、本体状态和策略数据流，用 **A** 进入遥操。PICO 用 PICO 手柄右摇杆，Noitom 用
+   机器人遥控器右摇杆控制头部转向和俯仰。松开摇杆后保持当前角度，进入遥操和退出到 Walking 时回正。
+3. 查看 **Left end effector** 和 **Right end effector** 的命令、反馈和位置偏差。
+   EG2 数采以 50 Hz 为上限发布指令和采样 ROS 反馈。EG2 的默认报警阈值是 100 开度单位
+   （0–1000 开度范围的 10%），Revo2 按偏差最大的关节计算，默认阈值是 0.2 rad。
+   连续超限 0.5 秒会显示 **HIGH ERROR**，缺包或数据过期也会显示对应状态。
+   可在上位机设置 `BOOSTER_EG2_MAX_POSITION_ERROR` 或 `BOOSTER_REVO2_MAX_POSITION_ERROR` 调整阈值。
+4. 用 **Start** 开始 episode，结束时用 **Stop and save** 保存或 **Discard** 丢弃。
+   PICO 数采也可用以下手柄快捷键。松开左握把后，**A / Y / B / X** 恢复上文的遥操操作。
+
+   | PICO 录制快捷键 | 操作 |
+   | --- | --- |
+   | **左握把 + A** | 开始录制，或停止并保存当前 episode |
+   | **左握把 + B** | 丢弃当前 episode |
+   | **左握把 + X / Y** | 在两段录制之间切换到上一个 / 下一个任务 |
+
+   可用 `--task-file` 提供任务列表。需要同时保存重定向前的 PICO 骨架和控制器输入时，
+   在录制前勾选 **Record pre-retarget PICO stream (next episode)**。
+
+一键 PICO 数采默认检测机器人端的 Revo2 或 EG2 驱动，并将检测结果用于控制和录制。
+可用 `--hand-type revo2` 或 `--hand-type eg2` 手动指定。Noitom 默认使用 Revo2。
+数据以 LeRobot v3 格式写入 `data/<dataset-name>/`，可通过 `--dataset-name` 和
+`--output-root` 指定目录。每个 episode 包含相机视频、本体状态、执行目标、motion token
+和末端反馈。`meta/episode_outcomes.jsonl` 的 `models` 字段记录模型及其 ONNX 路径。
+
+其他设置见 [遥操数采](docs/ZH/上位机数采.md) 和
+[LeRobot v3.0 转 v2.1 转换脚本](scripts/data_collection/convert_lerobot_v3_to_v21.py)。
+
+# GR00T VLA 部署
+
+GR00T 服务端和 GPU 上位机控制台使用配套的
+[isaac-gr00t-booster](https://gitee.com/booster_robotics/isaac-gr00t-booster) 仓库。
+先按该仓库的说明准备 GPU 环境和用 multimodal 261120 motion token 训练的 checkpoint。
+机器人端 decoder 使用 64 维 motion token 和 990 维机器人状态。部署使用 261120 的 direct decoder，
+checkpoint 需要使用同一套 token 表示，即使旧模型的 token 维度相同。
+
+VLA 需要先启动 GPU 服务端，再启动机器人端；只启动服务端不会产生机器人动作。
+
+第 1 步前，先用网线连接上位机和机器人。在上位机运行 `ip -br -4 addr`，
+记下有线网卡的 IPv4 地址（不要用 Wi-Fi、回环或 Tailscale 地址）；第 3 步将它作为 `SERVER_IP`。
+
+以下命令中的 `<...>` 均为占位示例，执行前替换为实际值：`<gr00t_repo>` 和 `<teleop_repo>`
+为当前机器上的仓库绝对路径，`<checkpoint_dir>` 为本地 GR00T checkpoint 目录，
+`<robot_ip>` / `<host_wired_ip>` 分别为机器人 IP / 上位机有线 IPv4，
+`<task_instruction>` 为任务指令，`<web_control_token>` 为两端共用的长随机密钥。
+
+## 1. 安装机器人端环境
+
+```bash
+cd "<teleop_repo>"
+bash scripts/install_env.sh --role onboard --yes
+```
+
+## 2. 启动 GR00T 服务端
+
+在 GPU 上位机使用配套仓库的一键脚本，通过 tmux 启动 GR00T policy server 和 T2 adapter。
+如果需要在这台上位机录制，先在遥操仓库安装 Collector 环境。
+
+```bash
+cd "<teleop_repo>"
+bash scripts/install_env.sh --role collector --yes
+```
+
+```bash
+cd "<gr00t_repo>"
+T2_TELEOP_ROOT="<teleop_repo>" \
+BOOSTER_DATA_ENV="${BOOSTER_DATA_ENV:-$HOME/.venvs/booster_data_collection}" \
+T2_WEB_CONTROL_TOKEN="<web_control_token>" \
+T2_GR00T_MODEL="<checkpoint_dir>" \
+  bash scripts/deployment/start_t2_motion_token.sh \
+    "<robot_ip>" "<task_instruction>"
+```
+
+入口自动检测运行平台：T2 Thor 板端默认只部署，不启动 exporter，也不要求数采虚拟环境；
+其他上位机默认自动启动 exporter。两种模式共用 `8090` 端口。
+可设 `T2_VLA_RECORD=0` 强制只部署，或设 `T2_VLA_RECORD=1` 开启录制。
+
+机器人启动脚本通过板端 ROS 驱动的订阅自动识别末端执行器。请在 GR00T 服务端为 checkpoint 选择对应的 embodiment。
+
+| 检测到的末端执行器 | GR00T 服务端 `T2_GR00T_EMBODIMENT` |
+| --- | --- |
+| Revo2 | `NEW_EMBODIMENT`（默认） |
+| EG2 | `BOOSTER_T2_MOTION_TOKEN_EG2` |
+
+机器人启动脚本默认使用 `BOOSTER_HAND_TYPE=auto`，也可设为 `revo2` 或 `eg2` 覆盖检测结果。
+EG2 需要板端的 `eg5cd1_interfaces` ROS overlay。机器人启动脚本会加载该环境，
+并默认转发 `/hand_left/state` 和 `/hand_right/state` 的实测开度。EG2 策略每帧每侧
+输出一个开度值，范围为 0–1000。请使用 T2 adapter 支持 EG2 的 GR00T 版本。
+
+## 3. 启动机器人端
+
+在机器人端执行，参数使用准备阶段记下的上位机有线网卡 IPv4。
+第 2 步的 VLA 启动入口会自动启动上位机的统一控制台，Thor 上使用推理进程自带的轻量网页。
+机器人端启动后会连接该控制台并等待选模：
+
+```bash
+cd "<teleop_repo>"
+SERVER_IP="<host_wired_ip>"
+T2_WEB_CONTROL_TOKEN="<web_control_token>" \
+  bash scripts/start_t2_gr00t_robot.sh "$SERVER_IP"
+```
+
+在上位机控制台（`8090`）的 **部署模型** 下拉框选择 **BoosterTeleop multimodal 261120**，点击 **启动部署**。
+脚本会将配套 decoder 提取至 `artifacts/t2_motion_token_decoders/`，每次重新部署前校验与源 ONNX 的匹配关系。自动化部署显式设置
+`T2_GR00T_CONTROLLER_ONNX` 时跳过选模；此时上位机也设置 `T2_MODEL_SELECTION=off`。
+
+启动后先检查状态、视频、token 和 decoder，再按 Portal 提示进入 `Tracking`。
+`Y` 暂停/恢复，`B` 返回 `Walking`；VLA 手部输出默认开启，腕部相机默认转发。
+
+## 4. 打开 VLA 网页
+
+遥操、数采和 VLA 只使用上位机统一控制台。在能访问上位机的电脑浏览器中打开
+以下地址，将占位符替换为上位机有线网卡 IPv4（不是机器人 IP）：
+
+```text
+http://<host_wired_ip>:8090
+```
+
+- **监控：**查看头部/左右腕部相机、状态和相机帧率、推理频率/延迟，以及当前 token 的 revision 和帧索引。开启录制时，控制台也显示末端执行器的位置偏差。
+- **修改指令：**编辑任务 prompt 并提交，下一次推理使用新指令。切换任务前先暂停 VLA，确认新指令后再恢复。
+- **机器人状态机：**`Walking` 返回行走模式；`Start VLA / Tracking` 进入 Tracking；
+  `Pause VLA` / `Resume VLA` 暂停/恢复；`Shutdown robot deployment` 先返回 Walking，
+  再退出机器人端部署进程，不会关闭 GPU 服务端。
+
+使用机器人按钮时，第 2、3 步的 `T2_WEB_CONTROL_TOKEN` 必须替换为**两端相同的长随机密钥**，
+并确保 GPU 上位机可以访问机器人控制端口 `5566`。不设置 token 仍可监控和修改 prompt，
+但机器人状态机控制禁用。
+
+开启录制时用 `T2_VLA_RECORD_WEB_PORT`，仅部署时用 `T2_VLA_WEB_PORT` 修改统一网页端口；机器人 `T2_CONSOLE_URL` 需同步设置。
+GPU adapter 的 `8091` 仅作内部 API，浏览器不需要打开；不要设置 `T2_VLA_WEB_MONITOR=0`，否则会同时关闭 API。
+网页仅限可信局域网使用：共享 token 鉴权的是 GPU 到机器人的控制命令，不是浏览器访问。
+进入 Tracking 前确认吊装、防坠、实体急停已就位；网页暂停/退出按钮不能替代实体急停。
+
+机器人端设置 `T2_VLA_PICO_INTERVENTION=1` 可启用 PICO 接管。开启录制时，exporter 在
+端口 `5567` 接收机器人 episode 事件，并为每个样本记录控制来源。
+
+更多通信结构和可选参数见 [VLA 部署说明](docs/ZH/VLA部署.md)。
+
 # 致谢
 
 本项目的实现参考以下优秀的开源项目:

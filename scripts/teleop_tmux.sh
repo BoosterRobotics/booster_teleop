@@ -36,6 +36,7 @@ Options:
   --hand-control MODE        Hand control: on or off (default: on); also BOOSTER_HAND_CONTROL
   --hand-type revo2|eg2       End effector (default: revo2); sets the interactive menu default.
                              EG2 supports PICO; real EG2 control requires live PICO.
+                             auto is available for onboard live PICO data collection.
   --hands MODE               Alias for --hand-control
   --no-hands                 Alias for --hand-control off
   --session-name NAME        Override the tmux session name
@@ -54,6 +55,10 @@ Options:
   --dashboard-bind ADDR      Dashboard bind address (default: 0.0.0.0)
   --dashboard-keyboard-overlay    Accept dashboard A/Y/B controls in PICO mode (default)
   --no-dashboard-keyboard-overlay Disable this PICO keyboard overlay
+  --data-collection           Start the collection bridge and multimodal policy telemetry
+  --collection-only          Start teleoperation and the bridge detached, with no dashboard or viewers
+  --no-wrist-cameras          Disable wrist cameras for data collection
+  --camera-rotate-degrees D   Rotate collection video by 0, 90, 180, or 270 degrees
   --dry-run                  Print the pane commands without starting or stopping programs
   -h, --help                 Show this help.
 
@@ -99,6 +104,9 @@ attach=1
 dry_run=0
 diag=1
 dashboard=1
+collecting=0
+collection_only=0
+bridge_options=()
 dashboard_port=8095
 device_host=""
 dashboard_bind=0.0.0.0
@@ -109,8 +117,8 @@ dashboard_overlay=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --hand-type)
-            [[ $# -ge 2 && -n "$2" && "$2" != '--'* ]] || die "--hand-type requires revo2|eg2"
-            [[ "$2" == revo2 || "$2" == eg2 ]] || die "--hand-type must be revo2 or eg2"
+            [[ $# -ge 2 && -n "$2" && "$2" != '--'* ]] || die "--hand-type requires revo2, eg2 or auto"
+            case "$2" in revo2|eg2|auto) ;; *) die "--hand-type must be revo2, eg2 or auto" ;; esac
             hand_type=$2
             shift 2
             ;;
@@ -153,6 +161,16 @@ while [[ $# -gt 0 ]]; do
         --close-ui) dashboard=0; shift ;;
         --dashboard-keyboard-overlay) dashboard_overlay=1; shift ;;
         --no-dashboard-keyboard-overlay) dashboard_overlay=0; shift ;;
+        --data-collection) collecting=1; shift ;;
+        --collection-only) collecting=1; collection_only=1; shift ;;
+        --no-wrist-cameras) bridge_options+=("$1"); shift ;;
+        --camera-rotate-degrees)
+            [[ $# -ge 2 ]] || die "$1 requires a value"
+            bridge_options+=("$1" "$2"); shift 2 ;;
+        --onnx-model-path)
+            [[ $# -ge 2 ]] || die "$1 requires a value"
+            [[ "$2" == booster_deploy/assets/models/BoosterTeleop-multimodal-261120.onnx ]] || die "Collection requires multimodal 261120"
+            shift 2 ;;
         --no-attach) attach=0; shift ;;
         --no-diag) diag=0; shift ;;
         --dry-run) dry_run=1; shift ;;
@@ -188,14 +206,16 @@ fi
 # Print a reusable command for the selected options.
 print_reuse() {
     local reuse="bash scripts/teleop_tmux.sh $role $source_kind $run_mode --replay $replay"
+    local reuse_hand_type=$hand_type
+    (( ! auto_hand_type )) || reuse_hand_type=auto
     reuse+=" --task $task --input-path $input_path"
-    reuse+=" --record $record --hand-control $hand_control --hand-type $hand_type"
+    reuse+=" --record $record --hand-control $hand_control --hand-type $reuse_hand_type"
     if [[ "$replay" == offline ]]; then printf -v reuse '%s --recording %q' "$reuse" "$recording_path"; fi
     if [[ "$record" == on && "$(realpath -m -- "$record_dir")" != "$(realpath -m -- "$default_record_dir")" ]]; then
         printf -v reuse '%s --record-dir %q' "$reuse" "$record_dir"
     fi
-    if (( dashboard == 0 )); then reuse+=" --close-ui"; fi
-    if (( attach == 0 && dashboard == 0 )); then reuse+=" --no-attach"; fi
+    if (( dashboard == 0 && ! collection_only )); then reuse+=" --close-ui"; fi
+    if (( attach == 0 && dashboard == 0 && ! collection_only )); then reuse+=" --no-attach"; fi
     if (( diag == 0 )); then reuse+=" --no-diag"; fi
     if [[ ! "$BOOSTER_PYTHON_ENV" -ef "$default_env_path" ]]; then
         printf -v reuse '%s --env-path %q' "$reuse" "$BOOSTER_PYTHON_ENV"
@@ -205,7 +225,14 @@ print_reuse() {
     if [[ -n "$sn" ]]; then reuse+=" --SN $sn"; fi
     if [[ -n "$device_host" ]]; then printf -v reuse '%s --device-host %q' "$reuse" "$device_host"; fi
     if [[ -n "$dashboard_lang" ]]; then reuse+=" --lang $dashboard_lang"; fi
-    if (( dashboard_overlay )); then reuse+=" --dashboard-keyboard-overlay"; else reuse+=" --no-dashboard-keyboard-overlay"; fi
+    if (( ! collection_only )); then
+        if (( dashboard_overlay )); then reuse+=" --dashboard-keyboard-overlay"; else reuse+=" --no-dashboard-keyboard-overlay"; fi
+    fi
+    if (( collecting )); then
+        if (( collection_only )); then reuse+=" --collection-only"; else reuse+=" --data-collection"; fi
+        local option
+        for option in "${bridge_options[@]}"; do printf -v reuse '%s %q' "$reuse" "$option"; done
+    fi
     printf '\n%sReuse these options (copy and run):%s\n  %s%s%s\n' "$c_dim" "$c_reset" "$c_url" "$reuse" "$c_reset"
 }
 
@@ -419,13 +446,46 @@ case "$hand_control" in
     2|off|no|false) hand_control=off ;;
     *) die "hand control must be on or off" ;;
 esac
+auto_hand_type=0
 case "$hand_type" in
+    auto)
+        (( collecting )) && [[ "$role/$source_kind/$run_mode/$replay/$hand_control" == onboard/pico/real/online/on ]] \
+            || die "Automatic hand detection requires onboard live PICO collection with hands enabled"
+        auto_hand_type=1
+        if (( dry_run )); then
+            echo "Hand type will be detected from onboard ROS driver subscriptions. Pane preview uses Revo2."
+            detected_hands="revo2 revo2 revo2"
+        else
+            if ! detected_hands=$(
+                export BOOSTER_HAND_TYPE=revo2
+                # Load onboard ROS and Python without starting a live input service.
+                source "$repo_root/scripts/env_set.sh" onboard offline >&2 || exit 1
+                BOOSTER_LEFT_HAND_TYPE=auto BOOSTER_RIGHT_HAND_TYPE=auto "$python_bin" - <<'PY'
+import sys
+
+from booster_deploy.controllers.collection_hand_control import resolve_hand_types
+
+detected = resolve_hand_types()
+print(f"Detected hand drivers: {detected}", file=sys.stderr)
+kinds = {kind for kind in detected.values() if kind is not None}
+if not kinds:
+    raise SystemExit("No Revo2 or EG2 command subscriber found on the robot.")
+if len(kinds) > 1:
+    raise SystemExit("PICO collection requires the same hand type on both sides.")
+print(kinds.pop(), detected["left"] or "none", detected["right"] or "none")
+PY
+            ); then
+                die "Automatic hand detection failed. Check the robot hand drivers or select --hand-type revo2 or eg2."
+            fi
+        fi
+        read -r hand_type left_hand_type right_hand_type <<< "$detected_hands"
+        ;;
     revo2|eg2|"") ;;
     *) die "Select BOOSTER_HAND_TYPE=revo2 or eg2" ;;
 esac
 # An inherited BOOSTER_HAND_TYPE (e.g. from env_set.sh or an earlier run)
-# supplies only the default. Never hide this menu when hands are enabled.
-if (( interactive )) && [[ "$hand_control" == on ]]; then
+# supplies the menu default for manual hand selection.
+if (( interactive && ! auto_hand_type )) && [[ "$hand_control" == on ]]; then
     default_hand_type=1
     [[ "$hand_type" != eg2 ]] || default_hand_type=2
     step_header "choose hand type"
@@ -517,8 +577,13 @@ fi
 if [[ -e "$diag_dir" ]]; then
     diag_dir="${diag_dir}.run-$(date +%Y%m%d-%H%M%S)-$$"
 fi
-# The dashboard owns the only externally reachable port; when it is enabled the
-# viser viewers are bound to loopback so a second port never has to be opened.
+if (( collection_only )); then
+    dashboard=0
+    attach=0
+fi
+start_viewers=0
+if (( ! dashboard && ! collection_only )); then start_viewers=1; fi
+# Keep standalone viewers on loopback when the upstream dashboard is enabled.
 if (( dashboard )); then
     attach=0
     viser_bind=127.0.0.1
@@ -542,6 +607,8 @@ if (( dry_run == 0 )); then
     fi
     if [[ "$replay" == offline ]]; then
         source "$repo_root/$env_script" "$role" offline
+    elif (( collection_only )) && [[ "$role/$source_kind" == onboard/pico ]]; then
+        source "$repo_root/$env_script" "$role" "$source_kind" "" "" --redirect-pico-launcher-output
     else
         source "$repo_root/$env_script" "$role" "$source_kind" \
             "${BOOSTER_MOCAP_LOCAL_IP:-}" "${BOOSTER_MOCAP_SERVER_IP:-}"
@@ -576,13 +643,14 @@ start_worker=1
 
 entrypoints=("$env_script" "$publisher" "scripts/deploy.py")
 (( ! start_worker )) || entrypoints+=("$worker")
-if (( dashboard == 0 )); then
+if (( start_viewers )); then
     entrypoints+=("$human_viewer")
     (( ! start_worker )) || entrypoints+=("$robot_viewer")
 fi
 [[ "$source_kind" != mocap || "$hand_control" != on ]] || entrypoints+=("$hand_worker")
 (( ! pico_record )) || entrypoints+=("$recorder")
 (( dashboard == 0 )) || entrypoints+=("scripts/dashboard.py")
+(( ! collecting )) || entrypoints+=("scripts/data_collection/robot_bridge.py")
 for entrypoint in "${entrypoints[@]}"; do
     [[ -f "$repo_root/$entrypoint" ]] || die "Entry point not found: $repo_root/$entrypoint"
 done
@@ -603,6 +671,9 @@ pane_command() {
         printf -v setup '%s %q %q' "$setup" "${BOOSTER_MOCAP_LOCAL_IP:-192.168.10.102}" "${BOOSTER_MOCAP_SERVER_IP:-192.168.10.199}"
     fi
     setup="$selection_env$setup"
+    if (( auto_hand_type )); then
+        printf -v setup '%s && export BOOSTER_LEFT_HAND_TYPE=%q BOOSTER_RIGHT_HAND_TYPE=%q' "$setup" "$left_hand_type" "$right_hand_type"
+    fi
     if [[ "$hand_type/$hand_enabled/$run_mode" == eg2/1/real ]]; then
         setup="export BOOSTER_REMOTE_CONTROL_BACKEND=pico; $setup"
     fi
@@ -628,12 +699,18 @@ pane_command() {
     if [[ "$replay" == offline ]]; then
         # Offline ports: publisher 5555 (mocap 5557) -> worker 5556 -> deploy.
         # Keep these aligned with the worker flags above and with the viewer hosts.
-        setup+=" && export BOOSTER_RT_REFERENCE_HOST=127.0.0.1 BOOSTER_RT_REFERENCE_PORT=5556 BOOSTER_PICO_CONTROL_HOST=127.0.0.1 BOOSTER_PICO_CONTROL_PORT=5555 BOOSTER_RT_RESET_HOST=127.0.0.1 BOOSTER_RT_RESET_PORT=$rt_reset_port BOOSTER_HAND_RETARGET_HOST=127.0.0.1"
+        setup+=" && export BOOSTER_RT_REFERENCE_HOST=127.0.0.1 BOOSTER_RT_REFERENCE_PORT=5556 BOOSTER_PICO_CONTROL_HOST=127.0.0.1 BOOSTER_PICO_CONTROL_PORT=5555 BOOSTER_RT_RESET_HOST=127.0.0.1 BOOSTER_HAND_RETARGET_HOST=127.0.0.1"
         if [[ "$run_mode" == real ]]; then
             # The replay publisher turns the clip end into "leave Tracking", so the
             # deploy must be told it is driving a replay, not live input.
             setup+=' && export BOOSTER_OFFLINE_REPLAY=1 BOOSTER_REMOTE_CONTROL_BACKEND=joystick-robot'
         fi
+    elif [[ "$role/$source_kind" == onboard/pico ]]; then
+        # This launcher starts the PICO publisher and retarget worker on the board.
+        setup+=' && export BOOSTER_PICO_CONTROL_HOST=127.0.0.1 BOOSTER_RT_REFERENCE_HOST=127.0.0.1 BOOSTER_RT_RESET_HOST=127.0.0.1'
+    fi
+    if (( start_worker )); then
+        printf -v setup '%s && export BOOSTER_RT_RESET_PORT=%q' "$setup" "$rt_reset_port"
     fi
     printf '%s && %s' "$setup" "$command"
 }
@@ -662,8 +739,15 @@ if (( pico_record )); then
 elif [[ "$record" == on ]]; then
     printf -v publisher_cmd '%s --record-dir %q' "$publisher_cmd" "$record_dir"
 fi
+if (( collecting )) && [[ "$source_kind/$replay" == pico/online ]]; then
+    publisher_cmd+=" --recording-event-bind tcp://0.0.0.0:5580"
+fi
 if (( pico_record )) || [[ "$input_path" == smpl ]]; then
-    publisher_cmd+=" --raw-bind tcp://127.0.0.1:5581"
+    if (( collecting )); then
+        publisher_cmd+=" --raw-bind tcp://0.0.0.0:5581"
+    else
+        publisher_cmd+=" --raw-bind tcp://127.0.0.1:5581"
+    fi
 fi
 
 # retarget worker
@@ -673,7 +757,7 @@ rt_reset_port=${BOOSTER_RT_RESET_PORT:-5559}
 if [[ "$replay" == offline ]]; then
     offline_source_port=5555
     [[ "$source_kind" != mocap ]] || offline_source_port=5557
-    worker_cmd+=" --input-port $offline_source_port --output-bind 127.0.0.1 --output-port 5556 --reset-bind 127.0.0.1 --reset-port 5559 --robot-name t2 --include-human-frame"
+    worker_cmd+=" --input-port $offline_source_port --output-bind 127.0.0.1 --output-port 5556 --reset-bind 127.0.0.1 --robot-name t2 --include-human-frame"
     rt_reset_port=5559
 else
     if [[ "$run_mode" == sim ]]; then
@@ -714,15 +798,21 @@ if (( dashboard )); then
 fi
 if [[ "$run_mode" == sim ]]; then
     deploy_cmd+=" --mujoco"
-    if (( dashboard == 0 )); then
+    deploy_title="MuJoCo simulation"
+    if (( start_viewers )); then
         deploy_cmd+=" --viser --viser-host $viser_bind --viser-port 8082"
         deploy_title="MuJoCo simulation :8082"
-    else
+    elif (( dashboard )); then
         deploy_title="MuJoCo simulation → webviz"
     fi
 else
     deploy_cmd+=" --real"
     deploy_title="real robot deploy"
+fi
+if (( collecting )); then
+    deploy_cmd="BOOSTER_DATA_COLLECTION=1 $deploy_cmd"
+    printf -v bridge_cmd 'BOOSTER_DATA_COLLECTION=1 python %q --policy-connect tcp://127.0.0.1:5561' "$repo_root/scripts/data_collection/robot_bridge.py"
+    for option in "${bridge_options[@]}"; do printf -v bridge_cmd '%s %q' "$bridge_cmd" "$option"; done
 fi
 
 # recorder
@@ -757,13 +847,15 @@ if (( dry_run )); then
         "$role" "$source_kind" "$run_mode" "$replay" "$input_path" "$task" "$record" "$hand_control" "$hand_type"
     if (( dashboard )); then
         printf 'panes: publisher / deploy / dashboard (Three.js web visualization); retarget worker=%s\n' "$start_worker"
-    else
+    elif (( start_viewers )); then
         printf 'panes: publisher / human viewer :8080 / deploy; retarget worker and viewer :8081=%s\n' "$start_worker"
+    else
+        printf 'panes: publisher / deploy / data bridge; retarget worker=%s\n' "$start_worker"
     fi
     printf 'Publisher: %s\n' "$(pane_command "$publisher_cmd")"
     if (( start_worker )); then
         printf 'Retarget worker: %s\n' "$(pane_command "$worker_cmd")"
-        (( dashboard )) || printf 'Robot viewer: %s\n' "$(pane_command "$viewer_cmd")"
+        (( ! start_viewers )) || printf 'Robot viewer: %s\n' "$(pane_command "$viewer_cmd")"
     else
         printf 'Retarget worker: disabled (input path smpl)\n'
         printf 'Robot viewer: disabled (input path smpl)\n'
@@ -771,7 +863,8 @@ if (( dry_run )); then
     if [[ "$source_kind" == mocap && "$hand_control" == on ]]; then
         printf 'Hand retarget worker: %s\n' "$(pane_command "$hand_worker_cmd")"
     fi
-    (( dashboard )) || printf 'Human viewer: %s\n' "$(pane_command "$human_viewer_cmd")"
+    (( ! start_viewers )) || printf 'Human viewer: %s\n' "$(pane_command "$human_viewer_cmd")"
+    if (( collecting )); then printf 'Collection bridge: %s\n' "$(pane_command "$bridge_cmd")"; fi
     printf 'Deployment policy: %s\n' "$(pane_command "$deploy_cmd")"
     (( ! pico_record )) || printf 'Recorder: %s\n' "$(pane_command "$record_cmd")"
     if (( dashboard )); then
@@ -793,9 +886,9 @@ if (( dry_run )); then
     fi
     if (( dashboard )); then
         printf 'Access: open http://<robot-ip>:%s/ directly; use bash scripts/dashboard_forward.sh start for remote access\n' "$dashboard_port"
-    elif [[ "$run_mode" == sim ]]; then
+    elif (( start_viewers )) && [[ "$run_mode" == sim ]]; then
         printf 'Viser SSH forwarding: -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 -L 8082:127.0.0.1:8082\n'
-    else
+    elif (( start_viewers )); then
         printf 'Viser SSH forwarding: -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081\n'
     fi
     print_reuse
@@ -875,9 +968,14 @@ if [[ "$source_kind" == mocap && "$hand_control" == on ]]; then
     hand_worker_pane=$(new_pane)
 fi
 human_viewer_pane=""
-if (( dashboard == 0 )); then
+if (( start_viewers )); then
     (( ! start_worker )) || robot_viewer_pane=$(new_pane)
     human_viewer_pane=$(new_pane)
+fi
+bridge_pane=""
+if (( collecting )); then
+    bridge_pane=$(new_pane)
+    tmux select-pane -t "$bridge_pane" -T "data bridge :5560"
 fi
 deploy_pane=$(new_pane)
 record_pane=""
@@ -941,6 +1039,25 @@ start_pane "$session_pane" "$publisher_cmd"
 if [[ -n "$hand_worker_pane" ]]; then
     start_pane "$hand_worker_pane" "$hand_worker_cmd"
 fi
+if (( collecting )); then
+    tmux set-option -t "$session_name" @booster_service_script "$repo_root/scripts/data_collection/manage_services.py"
+    for name in bridge robot_viewer human_viewer; do
+        case "$name" in
+            bridge) pane=$bridge_pane; cmd=$bridge_cmd ;;
+            robot_viewer) pane=$robot_viewer_pane; cmd=${viewer_cmd:-} ;;
+            human_viewer) pane=$human_viewer_pane; cmd=${human_viewer_cmd:-} ;;
+        esac
+        [[ -n "$pane" ]] || continue
+        prefix="@booster_service_$name"
+        printf -v service_command 'exec bash -c %q' "$(pane_command "exec env $cmd")"
+        tmux set-option -p -t "$pane" remain-on-exit on
+        tmux set-option -t "$session_name" "$prefix"_pane "$pane"
+        tmux set-option -t "$session_name" "$prefix"_command "$service_command"
+        tmux set-option -t "$session_name" "$prefix"_enabled 1
+        tmux respawn-pane -k -t "$pane" "$service_command"
+    done
+    echo "Data bridge: tcp://<robot-ip>:5560"
+fi
 start_pane "$deploy_pane" "$deploy_cmd"
 [[ -z "$record_pane" ]] || start_pane "$record_pane" "$record_cmd"
 if [[ -n "$dashboard_pane" ]]; then
@@ -950,7 +1067,7 @@ if [[ -n "$dashboard_pane" ]]; then
     start_pane "$dashboard_pane" "$dashboard_cmd"
 fi
 
-if (( dashboard == 0 )); then
+if (( start_viewers && ! collecting )); then
     [[ -z "$robot_viewer_pane" ]] || start_pane "$robot_viewer_pane" "$viewer_cmd"
     start_pane "$human_viewer_pane" "$human_viewer_cmd"
 fi
@@ -963,8 +1080,10 @@ echo "  role=$role source=$source_kind mode=$run_mode replay=$replay task=$task 
 if (( dashboard )); then
     echo "  panes: publisher / deploy / dashboard; retarget worker=$start_worker"
     echo "  visualization: Three.js single canvas, no viser panes"
-else
+elif (( start_viewers )); then
     echo "  panes: publisher / human viewer(:8080) / deploy; retarget worker and viewer(:8081)=$start_worker"
+else
+    echo "  panes: publisher / deploy / data bridge; retarget worker=$start_worker"
 fi
 [[ "$record" != on ]] || echo "  trajectory recordings: $record_dir (see Data Recording and Replay in the README)"
 
@@ -1010,7 +1129,7 @@ if [[ "$replay" == offline ]]; then
         echo "  replay: looping the clip (simulation)"
     fi
 fi
-if [[ "$run_mode" == sim ]] && (( dashboard == 0 )); then
+if [[ "$run_mode" == sim ]] && (( start_viewers )); then
     echo "  http://localhost:8082/ (MuJoCo), http://localhost:8080/ (human), http://localhost:8081/ (retargeted robot)"
 fi
 echo "Ctrl+C stops the current program and keeps the pane; Ctrl+b d detaches tmux."

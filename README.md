@@ -189,6 +189,254 @@ If `--recording` is omitted, the launcher uses the newest compatible clip under
 `logs/pico_raw` (PICO) or `logs/mocap_raw` (Noitom). Use `--dry-run` to print the
 commands without starting tmux or accessing hardware.
 
+# Teleoperation Data Collection
+
+Data collection is an optional extension of teleoperation, reusing the device
+connection, calibration, retargeting and state machine described above.
+The one-click launcher starts the multimodal 261120 controller and data bridge
+over SSH, then opens the host collection page at `http://127.0.0.1:8090/`.
+By default it starts only the services required by the collection page.
+The separate **T2 Robot Shell** opens in the robot checkout and prints the tmux
+command for viewing service logs.
+
+Before collecting, complete the teleoperation setup and calibration for your input device:
+
+- [PICO setup, software installation, and calibration](#pico-setup)
+- [Noitom suit network setup and calibration](#suit-network-setup)
+
+Two **independent** state machines run during collection: the robot teleoperation state
+and the exporter episode recording state.
+
+```text
+Robot:     Walking ── A ──→ Teleop ── Y ──→ Paused ── Y ──→ Teleop ── B ──→ Walking
+Recording: READY/IDLE ──start──→ RECORDING ──stop and save──→ READY/IDLE
+                                      └──discard──→ READY/IDLE
+```
+
+Use **A / Y / B** on the PICO controller or the robot remote to enter
+teleoperation, pause or resume, or return to Walking. In retarget mode, press
+**X** while in Walking to reset retargeting.
+Start, save or discard episodes from the collection page on port 8090.
+To shut down the robot session, press **B** to return to Walking and click
+**Stop robot teleop**. The host saves the active episode and runs the robot
+shutdown sequence over SSH.
+
+## Install the collection environments
+
+Run each setup command from the project root on the corresponding machine.
+
+On the T2 onboard computer (Linux AArch64), install the Onboard teleoperation
+environment. The Booster ROS 2 interface must already be installed on the robot.
+
+```bash
+bash scripts/install_env.sh --role onboard --yes
+```
+
+On a Linux x86_64 desktop host, install the Collector environment. The installer
+creates a Python 3.12 virtual environment, synchronizes dependencies from
+`requirements-data-collection.txt`, and checks the exporter.
+
+```bash
+bash scripts/install_env.sh --role collector --yes
+```
+
+The default path is `~/.venvs/booster_data_collection`. For a custom path, export
+`BOOSTER_DATA_ENV` before installation and use the same value when launching
+collection. Run `bash scripts/data_collection/check_env.sh` on the host to check
+an existing environment. Run the PICO and Noitom collection commands below on the host.
+
+## PICO Collection
+
+```bash
+bash scripts/start_t2_data_collection_oneclick.sh \
+  --robot-ip 192.168.10.102 --input-source pico \
+  --task-prompt "Pick up the cup on the table"
+```
+
+## Noitom Mocap Collection
+
+```bash
+bash scripts/start_t2_data_collection_oneclick.sh \
+  --robot-ip 192.168.10.102 --input-source mocap \
+  --mocap-server-ip 192.168.10.199 \
+  --task-prompt "Pick up the cup on the table"
+```
+
+Replace the example addresses with the robot IP and the suit's PN-Link server IP.
+Use `--mocap-local-ip` if the robot has a separate interface for the suit network.
+The one-click entry syncs the checkout to the robot over SSH. Use `--no-sync` when
+the robot already has the desired checkout.
+
+## Deploy, monitor, and record
+
+1. The one-click command opens `http://127.0.0.1:8090/`. Both inputs use
+   `t2_gmc_multimodal_rt`. PICO sends 900D SMPL features and Noitom sends a 680D
+   retargeted robot reference. For the interactive model selection and robot
+   dashboard workflow, prefix the launcher command with `BOOSTER_MODEL_SELECTION=web`,
+   select **BoosterTeleop multimodal 261120** in **部署模型**, and click **启动部署**.
+2. Verify the camera feeds, body state, and policy stream. Enter teleoperation with
+   **A**. Use the PICO right stick for head yaw and pitch in PICO collection and
+   the robot remote's right stick in Noitom collection. The head centers on entry
+   and on return to Walking. Release the stick to hold the current angle.
+3. Check **Left end effector** and **Right end effector** for the paired command,
+   measured position, and error. EG2 collection publishes commands and samples the
+   ROS feedback stream at up to 50 Hz. The console shows **HIGH ERROR** when the
+   position error exceeds 100 EG2 opening units (10% of the 0–1000 range) or 0.2 rad on
+   any Revo2 joint for 0.5 s. Missing or stale packets have their own status.
+   Set `BOOSTER_EG2_MAX_POSITION_ERROR` or `BOOSTER_REVO2_MAX_POSITION_ERROR`
+   on the host to change the limits.
+4. Start the episode with **Start**. Use **Stop and save** or **Discard** when
+   finished. In PICO collection, you can also use the shortcuts below. Release
+   Left Grip to use **A / Y / B / X** for the teleoperation actions above.
+
+   | PICO recording shortcut | Action |
+   | --- | --- |
+   | **Left Grip + A** | Start recording, or stop and save the current episode |
+   | **Left Grip + B** | Discard the current episode |
+   | **Left Grip + X / Y** | Select the previous / next task between episodes |
+
+   Use `--task-file` to supply a task list. To save the pre-retarget PICO skeleton
+   and controller input alongside the episode, select **Record pre-retarget PICO stream (next episode)** before starting.
+
+One-click PICO collection detects the Revo2 or EG2 driver on the robot and uses
+the result for both control and recording. Use `--hand-type revo2` or
+`--hand-type eg2` to override detection. Noitom defaults to Revo2.
+By default the exporter saves LeRobot v3 data to
+`data/<dataset-name>/`. Use `--dataset-name` and `--output-root` to choose the
+destination. An episode includes camera video, body state, executed targets,
+motion tokens, and measured end-effector feedback. The `models` field in
+`meta/episode_outcomes.jsonl` records the model and ONNX path.
+
+See [Teleoperation Data Collection](docs/EN/data-collection.md) and the
+[LeRobot v3.0 to v2.1 conversion script](scripts/data_collection/convert_lerobot_v3_to_v21.py).
+
+# GR00T VLA Deployment
+
+The GR00T policy server and the GPU-host console use the companion
+[isaac-gr00t-booster](https://gitee.com/booster_robotics/isaac-gr00t-booster) checkout.
+Prepare that repository's GPU environment and a checkpoint trained on
+multimodal 261120 motion tokens. The robot decoder consumes a 64D motion token
+with a 990D robot state. Deployment uses the 261120 direct decoder. The checkpoint
+must use the same token representation, even when older models have the same token width.
+
+VLA requires the GPU server to be started first, then the robot side; starting only the
+server produces no robot motion.
+
+Before step 1, connect the host computer and the robot with an Ethernet cable. On the
+host, run `ip -br -4 addr` and note the IPv4 address of the wired interface (do not use
+Wi-Fi, loopback or Tailscale addresses); step 3 passes it as `SERVER_IP`.
+
+All `<...>` values below are placeholders to replace before running the commands.
+`<gr00t_repo>` and `<teleop_repo>` are the absolute checkout paths on their respective
+machines; `<checkpoint_dir>` is the local GR00T checkpoint directory. `<robot_ip>`
+is the robot IP, `<host_wired_ip>` is the host's wired IPv4 address,
+`<task_instruction>` is your task prompt, and `<web_control_token>` is the same
+long random secret on both sides.
+
+## 1. Install the robot environment
+
+```bash
+cd "<teleop_repo>"
+bash scripts/install_env.sh --role onboard --yes
+```
+
+## 2. Start the GR00T server
+
+On the GPU host, use the companion repository's one-click script to start the
+GR00T policy server and T2 adapter in tmux. If recording on this host, install
+the Collector role in the teleoperation checkout first.
+
+```bash
+cd "<teleop_repo>"
+bash scripts/install_env.sh --role collector --yes
+```
+
+```bash
+cd "<gr00t_repo>"
+T2_TELEOP_ROOT="<teleop_repo>" \
+BOOSTER_DATA_ENV="${BOOSTER_DATA_ENV:-$HOME/.venvs/booster_data_collection}" \
+T2_WEB_CONTROL_TOKEN="<web_control_token>" \
+T2_GR00T_MODEL="<checkpoint_dir>" \
+  bash scripts/deployment/start_t2_motion_token.sh \
+    "<robot_ip>" "<task_instruction>"
+```
+
+The launcher detects the platform automatically: T2 Thor defaults to inference
+only, without an exporter or collector environment; other hosts start the exporter
+automatically. Both modes expose one page on `8090`. Set `T2_VLA_RECORD=0` for
+inference only or `T2_VLA_RECORD=1` to enable recording.
+
+The robot launcher detects the end effectors from onboard ROS driver subscriptions.
+Select the matching embodiment for the GR00T checkpoint on the host.
+
+| Detected end effector | GR00T host `T2_GR00T_EMBODIMENT` |
+| --- | --- |
+| Revo2 | `NEW_EMBODIMENT` (default) |
+| EG2 | `BOOSTER_T2_MOTION_TOKEN_EG2` |
+
+The robot launcher defaults to `BOOSTER_HAND_TYPE=auto`. Set it to `revo2` or `eg2` to override detection.
+EG2 requires the onboard `eg5cd1_interfaces` ROS overlay. The robot launcher
+loads it and forwards measured opening from `/hand_left/state` and `/hand_right/state`
+by default. The EG2 policy sends one opening value per side per frame in the
+0–1000 range. Use a GR00T checkout whose T2 adapter supports EG2.
+
+## 3. Start the robot
+
+Run this on the robot. Use the host's wired IPv4 address noted before setup.
+The VLA launcher in step 2 automatically starts the unified host console.
+Thor uses the lightweight page in the inference process.
+The robot launcher waits for selection in that console:
+
+```bash
+cd "<teleop_repo>"
+SERVER_IP="<host_wired_ip>"
+T2_WEB_CONTROL_TOKEN="<web_control_token>" \
+  bash scripts/start_t2_gr00t_robot.sh "$SERVER_IP"
+```
+
+In the host console (`8090`), select **BoosterTeleop multimodal 261120** in **部署模型** and click **启动部署**.
+The launcher extracts the matching decoder under `artifacts/t2_motion_token_decoders/` and verifies the source ONNX before reusing it.
+An explicit `T2_GR00T_CONTROLLER_ONNX` skips selection for scripted deployments;
+also set `T2_MODEL_SELECTION=off` on the host in that case.
+
+After startup, check the state, video, token and decoder first, then enter `Tracking` as
+prompted by Portal. `Y` pauses/resumes and `B` returns to `Walking`; VLA hand output is
+enabled by default and wrist cameras are forwarded by default.
+
+## 4. Open the VLA web page
+
+Teleoperation, collection and VLA use the same host console on HTTP port `8090`. In a
+browser that can reach the host computer, open the following address, replacing the
+placeholder with the host's wired IPv4 address (not the robot IP):
+
+```text
+http://<host_wired_ip>:8090
+```
+
+- **Monitor:** head and left/right wrist cameras, state and camera frame rate, inference rate and latency, and the current token's revision and frame index. The recording console also shows end-effector position errors.
+- **Instruction:** edit the task prompt and submit it; the next inference uses the new instruction. Pause VLA before switching tasks, and resume only after confirming the new instruction.
+- **Robot state machine:** `Walking` returns to walking mode; `Start VLA / Tracking` enters Tracking; `Pause VLA` / `Resume VLA` pause/resume; `Shutdown robot deployment` returns to Walking first and then exits the robot-side deployment process, without stopping the GPU server.
+
+To use the robot buttons, replace the `T2_WEB_CONTROL_TOKEN` in steps 2 and 3 with the
+**same long random secret on both sides**, and make sure the GPU host can reach the
+robot's control port `5566`. Without a token you can still monitor and edit the prompt,
+but robot state-machine control is disabled.
+
+Set `T2_VLA_RECORD_WEB_PORT` when recording, or `T2_VLA_WEB_PORT` for inference-only mode, to change the console port and update
+`T2_CONSOLE_URL` on the robot accordingly. The adapter's `8091` is an internal API;
+do not disable it with `T2_VLA_WEB_MONITOR=0`, which removes the API too.
+Use the page on a trusted LAN only: the shared
+token authenticates GPU-to-robot control commands, not browser access. Before entering
+Tracking, confirm the hoist, fall protection and physical emergency stop are in place;
+the web pause/exit buttons are no substitute for a physical emergency stop.
+
+Set `T2_VLA_PICO_INTERVENTION=1` on the robot to enable PICO takeover.
+With recording enabled, the exporter receives the robot's episode events on port
+`5567` and records the active control source with each sample.
+
+See [VLA deployment details](docs/EN/vla-deployment.md) for the communication structure
+and optional parameters.
+
 # Acknowledgments
 
 This implementation draws on the following excellent open-source projects:

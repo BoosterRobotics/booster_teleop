@@ -11,6 +11,14 @@ from booster_deploy.types.pico_types import PicoButtonBits, PicoControlFrameNs
 EVENTS = ((PicoButtonBits.X, "toggle"),)
 CHORD_BUTTONS = PicoButtonBits.X
 DEFAULT_TRIGGER_THRESHOLD = 0.7
+COLLECTION_EVENTS = {
+    PicoButtonBits.A: "c",
+    PicoButtonBits.B: "x",
+    PicoButtonBits.X: "[",
+    PicoButtonBits.Y: "]",
+}
+FACE_BUTTONS = PicoButtonBits.A | PicoButtonBits.B | PicoButtonBits.X | PicoButtonBits.Y
+SHUTDOWN_BUTTONS = PicoButtonBits.B | PicoButtonBits.X
 
 
 def modifier_held(control: PicoControlFrameNs,
@@ -120,10 +128,62 @@ class PicoRecordingControlRouter:
         return frame
 
 
+class PicoCollectionControlRouter:
+    """Route Left Grip chords to the exporter and keep them out of robot controls."""
+
+    def __init__(self) -> None:
+        self._previous_face = PicoButtonBits.NONE
+        self._masked = PicoButtonBits.NONE
+        self._grip_held = False
+        self._ambiguous = False
+        self._pending = PicoButtonBits.NONE
+
+    def route(self, frame: PicoControlFrameNs) -> tuple[PicoControlFrameNs, str | None]:
+        face = frame.buttons & FACE_BUTTONS
+        rising = face & ~self._previous_face
+        self._previous_face = face
+        self._masked &= face
+
+        was_held = self._grip_held
+        if frame.left_grip >= DEFAULT_TRIGGER_THRESHOLD:
+            self._grip_held = True
+        elif frame.left_grip < DEFAULT_TRIGGER_THRESHOLD - 0.2:
+            self._grip_held = False
+        if self._grip_held and not was_held:
+            rising |= face & ~self._masked
+
+        event = None
+        if not face:
+            self._ambiguous = False
+        if face & SHUTDOWN_BUTTONS == SHUTDOWN_BUTTONS:
+            # B+X must reach the robot even if the grip is held.
+            self._ambiguous = True
+            self._pending = PicoButtonBits.NONE
+            self._masked = face & ~SHUTDOWN_BUTTONS
+        elif self._grip_held:
+            self._masked |= face
+            self._ambiguous |= face.bit_count() > 1
+            if self._ambiguous or not face:
+                self._pending = PicoButtonBits.NONE
+            elif rising & face:
+                self._pending = face
+            elif face == self._pending:
+                # Confirm the chord on a second controller frame.
+                event = COLLECTION_EVENTS[face]
+                self._pending = PicoButtonBits.NONE
+        else:
+            self._pending = PicoButtonBits.NONE
+
+        if self._masked:
+            frame = replace(frame, buttons=frame.buttons & ~self._masked)
+        return frame, event
+
+
 __all__ = [
     "CHORD_BUTTONS",
     "DEFAULT_TRIGGER_THRESHOLD",
     "EVENTS",
+    "PicoCollectionControlRouter",
     "PicoRecordingControlRouter",
     "RecordingChordDetector",
     "modifier_held",

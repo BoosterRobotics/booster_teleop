@@ -330,7 +330,7 @@ class BoosterRobotPortal:
             self.robot.cfg.joint_damping, dtype=np.float64
         ).copy()
         self._last_low_state_time = 0.0
-        self.control_state = BoosterControlState.WALKING
+        self.control_state = BoosterControlState.EXITING_TO_WALK
         self._hand_use_sim_time = use_sim_time
         self._init_hand_trigger_config()
         self.timer = CountTimer(
@@ -665,6 +665,7 @@ class BoosterRobotPortal:
         self._last_eg2_openings: dict[str, int] = {}
         self._eg2_close_starts: dict[str, tuple[float, int]] = {}
         self._walking_hand_close_starts = {}
+        self._next_walking_hand_status_s = 0.0
         self._hand_input_status = None
         self._next_hand_status_s = 0.0
         self._last_hand_commands = {}
@@ -677,14 +678,9 @@ class BoosterRobotPortal:
 
     def _publish_walking_eg2_commands(self, *, now_s: float) -> None:
         published = False
-        for side in ("left", "right"):
-            if self.control_state != BoosterControlState.WALKING:
-                self._eg2_close_starts.clear()
+        for side in self._eg2_hands:
+            if not self._walking_hand_control_active():
                 break
-            publisher = getattr(self, f"{side}_hand_cmd_publisher")
-            if publisher.get_subscription_count() == 0:
-                self._eg2_close_starts.pop(side, None)
-                continue
             start = self._eg2_close_starts.get(side)
             if start is None:
                 start = (now_s, self._last_eg2_openings.get(side, EG2_OPEN))
@@ -709,8 +705,8 @@ class BoosterRobotPortal:
         publisher = getattr(self, f"{hand_side}_hand_cmd_publisher")
         if publisher is None:
             return
-        if self.control_state != BoosterControlState.WALKING:
-            self._walking_hand_close_starts = {}
+        if not self._walking_hand_control_active():
+            self._walking_hand_close_starts.clear()
         publisher.publish(command)
         self._last_hand_commands[hand_side] = command
 
@@ -786,13 +782,8 @@ class BoosterRobotPortal:
 
     def _publish_closed_hand_commands(self) -> None:
 
-        if self.control_state == BoosterControlState.WALKING:
-            # Starting/re-entering Walking must not bypass the one-second ramp.
-            self._walking_hand_close_starts.clear()
-            if getattr(self, "hand_type", "revo2") == "eg2":
-                self._eg2_close_starts.clear()
-            self._next_walking_hand_status_s = 0.0
-            self._publish_walking_hand_commands(force=True)
+        if self._walking_hand_control_active():
+            self._publish_walking_hand_commands()
             return
         if getattr(self, "hand_type", "revo2") == "eg2":
             return
@@ -826,7 +817,9 @@ class BoosterRobotPortal:
         if self.control_state == BoosterControlState.WALKING:
             self._publish_walking_hand_commands(force=force)
             return
-        if not getattr(self, "hand_hold_closed", False):
+        if not getattr(self, "hand_hold_closed", False) or (
+            self.control_state == BoosterControlState.EXITING_TO_WALK and self._output_mode == "none"
+        ):
             return
         if self.left_hand_cmd_publisher is None and self.right_hand_cmd_publisher is None:
             return
@@ -852,6 +845,16 @@ class BoosterRobotPortal:
         if now < self._next_walking_hand_status_s:
             return
         self._next_walking_hand_status_s = now + 2.0
+        if self.hand_type == "eg2":
+            self.logger.info(
+                "[hand] walking EG2 closed target=%s ramp=%.1fs current=%s topics=%s ROS subscribers=%s",
+                EG2_CLOSED,
+                _WALKING_HAND_CLOSE_DURATION_S,
+                self._last_eg2_openings,
+                {side: config.topic for side, config in self._eg2_hands.items()},
+                {side: self._hand_subscription_count(side) for side in self._eg2_hands},
+            )
+            return
         self.logger.info(
             "[hand] walking closed target: left=%s right=%s ramp=%.1fs "
             "current=(%s, %s) topics=(%s, %s) "
@@ -883,12 +886,26 @@ class BoosterRobotPortal:
             return list(previous.data)
         return list(getattr(self, f"{hand_side}_hand_open_position"))
 
+    def _walking_hand_control_active(self) -> bool:
+        state = self.control_state
+        if state == BoosterControlState.WALKING:
+            return True
+        # Robot mode is already confirmed while replay cleanup is still pending.
+        intent = getattr(self, "_walking_transition", None)
+        return (
+            state == BoosterControlState.EXITING_TO_WALK
+            and self._output_mode == "none"
+            and intent is not None
+            and intent is getattr(self, "_mode_request", None)
+            and intent["status"] == "confirmed"
+        )
+
     def _publish_walking_hand_commands(self, *, force: bool = False) -> None:
         if (
             not getattr(self, "hand_control_enabled", True)
             or not self.is_running
             or self.exit_event.is_set()
-            or self.control_state != BoosterControlState.WALKING
+            or not self._walking_hand_control_active()
         ):
             self._walking_hand_close_starts.clear()
             if getattr(self, "hand_type", "revo2") == "eg2":
@@ -901,30 +918,24 @@ class BoosterRobotPortal:
             return
         if getattr(self, "hand_type", "revo2") == "eg2":
             self._publish_walking_eg2_commands(now_s=now_s)
+            self._log_walking_hand_status(now_s=now_s)
             return
         self._reset_hand_stall_recovery()
         for hand_side in ("left", "right"):
             publisher = getattr(self, f"{hand_side}_hand_cmd_publisher")
             if publisher is None:
                 continue
-            subscribers = publisher.get_subscription_count()
             start = self._walking_hand_close_starts.get(hand_side)
-            if subscribers == 0:
-                # Do not let the ramp finish before the driver can receive it.
-                self._walking_hand_close_starts.pop(hand_side, None)
-                start = None
             if start is None:
                 start = (now_s, self._walking_hand_start_position(hand_side, now_s=now_s))
-                if subscribers > 0:
-                    self._walking_hand_close_starts[hand_side] = start
+                self._walking_hand_close_starts[hand_side] = start
             progress = min(max((now_s - start[0]) / _WALKING_HAND_CLOSE_DURATION_S, 0.0), 1.0)
             closed = getattr(self, f"{hand_side}_hand_closed_position")
             positions = closed if progress >= 1.0 else [
                 opened + progress * (target - opened)
                 for opened, target in zip(start[1], closed, strict=True)
             ]
-            if self.control_state != BoosterControlState.WALKING:
-                self._walking_hand_close_starts.clear()
+            if not self._walking_hand_control_active():
                 return
             self._publish_hand_command(
                 hand_side,
@@ -1148,9 +1159,9 @@ class BoosterRobotPortal:
                 )
                 self.logger.info("%s hand feedback subscription started: %s", side, topic)
 
-            # Run even before body feedback or PICO packets arrive, and retry as
-            # the hand drivers finish ROS discovery. The same executor handles
-            # low-state callbacks, so both paths share the publish rate limit.
+            # Keep sending the Walking target through driver discovery, even
+            # before body feedback or PICO packets arrive. Low-state callbacks
+            # run on the same executor and share the publish rate limit.
             if self.hand_control_enabled:
                 low_state_node.create_timer(
                     1.0 / self.hand_publish_rate_hz,
@@ -1310,7 +1321,7 @@ class BoosterRobotPortal:
                 cmd[0]['reference_exit_token'] = exiting['token'].encode()
                 cmd[0]['reference_exit_session'] = exiting['session'].encode()
             self.synced_command.write(cmd)
-            if self.control_state == BoosterControlState.WALKING:
+            if self._walking_hand_control_active():
                 self._publish_walking_hand_commands()
             elif self.hand_hold_closed:
                 self._reset_hand_stall_recovery()
@@ -1592,7 +1603,7 @@ class BoosterRobotPortal:
         )
         self._diag_late = 0
 
-    def _write_policy_action(self, dof_targets: torch.Tensor) -> None:
+    def _write_policy_action(self, dof_targets: torch.Tensor) -> np.ndarray:
 
         dof_targets = torch.clamp(
             dof_targets,
@@ -1617,6 +1628,7 @@ class BoosterRobotPortal:
         self.synced_action.write(self._action_buf)
         self.policy_command_ready.set()
         self.policy_action_updated.set()
+        return self._action_buf[0]["dof_target"]
 
     def create_low_cmd_publisher(self, name):
 
@@ -2344,8 +2356,12 @@ class BoosterRobotPortal:
             write_abort(os.getenv('BOOSTER_DIAG_DIR'))
         if not getattr(self, "_walking_transition", None):
             self._tracking_transition = None
-            self._walking_transition = self._request_robot_mode(_RobotModeInt.kWalking)
             self.control_state = BoosterControlState.EXITING_TO_WALK
+            self._walking_hand_close_starts.clear()
+            if self.hand_type == "eg2":
+                self._eg2_close_starts.clear()
+            self._next_walking_hand_status_s = 0.0
+            self._walking_transition = self._request_robot_mode(_RobotModeInt.kWalking)
         self._service_walking_transition()
         return self.control_state == BoosterControlState.WALKING
 
@@ -2801,7 +2817,7 @@ class BoosterRobotPortal:
 
     def run(self):
 
-        print("Initialization complete. Waiting in Walking mode.")
+        print("Initialization complete. Waiting for Walking confirmation.")
         print(self.remoteControlService.get_operation_hint())
         if self.remoteControlService.pico_walking_control_enabled:
             walk_cfg = self.remoteControlService.pico_walking_config
@@ -3062,7 +3078,10 @@ class BoosterRobotController(BaseController):
         self.portal._reference_exit_ack = (getattr(self.policy, '_exit_reference_token', '') or '') if getattr(self.policy, '_exit_reference_input_ready', False) else ''
         self.portal._reference_entry_ready = bool(getattr(self.policy, "entry_prepared", False))
         self.portal._reference_entry_ack = int(getattr(self.portal, "offline_entry_cycle", 0)) if getattr(self.policy, "entry_complete", False) else 0
-        self.portal._write_policy_action(dof_targets)
+        written_target = self.portal._write_policy_action(dof_targets)
+        publish = getattr(self.policy, "publish_control_action", None)
+        if publish is not None:
+            publish(written_target.copy())
 
     def stop(self):
 

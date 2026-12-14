@@ -158,9 +158,9 @@ section.split>.col+.col{border-left:1px solid var(--line)}
     <button class="primary" data-act="enter_tracking" data-i18n="ui73">Enter tracking (A)</button>
     <button data-act="pause_toggle" data-i18n="ui74">Pause/resume (Y)</button>
     <button data-act="return_to_walk" data-i18n="ui75">Return to Walking (B)</button>
-    <button data-act="reset_retarget" data-i18n="ui76">Reset retargeting (X)</button>
+    <button data-act="reset_retarget" data-i18n="ui76" hidden>Reset retargeting (X)</button>
     <div class="choice-wrap" id="camera-wrap"><button id="camera-lock" class="on" aria-haspopup="true" aria-expanded="false" data-i18n-title="choice_camera">Camera locked ▾</button><div class="choice-panel" id="camera-panel"></div></div>
-    <button id="camera-reset" title="Restore the front camera in all three views" data-i18n-title="ui98" data-i18n="ui79">Reset camera</button>
+    <button id="camera-reset" title="Restore the front camera in each view" data-i18n-title="ui98" data-i18n="ui79">Reset camera</button>
     <button data-act="export_summary" data-i18n="ui80">Export diagnostics</button>
     <button id="shutdown" class="danger" title="Shutdown only when safe: export diagnostics/logs, stop services, then close session (NOT an emergency stop)" data-i18n-title="ui99" data-i18n="ui50">⏻ Shut down teleoperation</button>
   </div>
@@ -196,7 +196,7 @@ section.split>.col+.col{border-left:1px solid var(--line)}
   </section>
 
   <section style="grid-column:1/-1">
-    <h2><span data-i18n="ui89">Visualization (single Three.js canvas)</span><span class="meta" data-i18n="ui90">Three views share one WebGL context</span></h2>
+    <h2><span data-i18n="ui89">Visualization (single Three.js canvas)</span></h2>
     <div class="viz">
       <div class="vizbar" id="vizbar"></div>
       <div class="vizgrid g3" id="vizgrid"><div id="webviz-root" style="width:100%;height:100%"></div></div>
@@ -231,12 +231,14 @@ previewDialog.addEventListener('cancel', ev=>{ ev.preventDefault(); closePreview
 </script>
 
 <script>
-const VIZ = [["human","ui1"],["retarget","ui2"],["sim","ui3"]];
-const LAYOUTS = [["1","ui4"],["2","ui5"],["3","ui6"],["3v","ui7"]];
-let selectedPane = null, lastStatus = null, lastOfflineError = null;
 const smplInput = window.DASHBOARD_INPUT_PATH === 'smpl';
-const vizOn = {"human":true,"retarget":!smplInput,"sim":true};
+const VIZ = [["human","ui1"],["retarget","ui2"],["sim","ui3"]]
+  .filter(([stream]) => !smplInput || stream !== 'retarget');
+const LAYOUTS = [["1","ui4"],["2","ui5"],["3","ui6"],["3v","ui7"]].slice(0, smplInput ? 2 : 4);
+let selectedPane = null, lastStatus = null, lastOfflineError = null;
+const vizOn = Object.fromEntries(VIZ.map(([stream]) => [stream, true]));
 let layout = smplInput ? "2" : "3", cameraLocked = true;
+document.querySelector('[data-act="reset_retarget"]').hidden = smplInput;
 
 function toast(msg, bad){
   const box = document.getElementById('toast');

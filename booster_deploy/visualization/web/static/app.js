@@ -2,7 +2,7 @@ const {t, known} = window.dashboardI18n || {t: k => k, known: x => x};
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-const STREAMS = ['human', 'retarget', 'sim'];
+const STREAMS = window.DASHBOARD_INPUT_PATH === 'smpl' ? ['human', 'sim'] : ['human', 'retarget', 'sim'];
 const COLORS = { human: 0x38bdf8, retarget: 0xa78bfa, sim: 0x6ee7b7 };
 const GEOMETRY_ATTEMPTS = 3;
 
@@ -368,7 +368,7 @@ class WebVisualizer {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.setScissorTest(true);
     this.views = STREAMS.slice();
-    this.layout = '3';
+    this.layout = String(STREAMS.length);
     this.locked = true;
     this.entries = {};
     this.lastSeq = {};
@@ -400,8 +400,11 @@ class WebVisualizer {
       this.entries[name] = { scene, grid, camera, rig, entity };
     }
     if (this.manifest.default_frame) {
-      this.applyPayload({streams: {sim:this.manifest.default_frame, retarget:this.manifest.default_frame},
-        status:{sim:{display:'default'},retarget:{display:'default'}}});
+      const robots = STREAMS.filter(name => name !== 'human');
+      this.applyPayload({
+        streams: Object.fromEntries(robots.map(name => [name, this.manifest.default_frame])),
+        status: Object.fromEntries(robots.map(name => [name, {display: 'default'}])),
+      });
     }
     this.connectStream();
     this.render();
@@ -440,7 +443,7 @@ class WebVisualizer {
         });
         this.geometries = parseGeometryBundle(buffer);
         for (const name of STREAMS) this.entries[name].entity.attach(this.geometries);
-        const missing = this.entries.retarget.entity.missingVisuals(this.geometries);
+        const missing = this.entries.sim.entity.missingVisuals(this.geometries);
         if (missing.length) throw new Error(t("ui102", {p0: (missing.length), p1: (missing.slice(0, 4).join(', '))}));
         this.showError(null);
         await holdFor(shownAt);

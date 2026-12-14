@@ -311,7 +311,8 @@ class RemoteControlService:
         self.keyboard_runner = None
         self.pico_runner = None
         self._pico_subscriber: PicoControlSubscriber | None = None
-        self._retarget_reset_publisher: RetargetResetPublisher | None = None
+        self._retarget_reset_enabled = os.getenv("BOOSTER_TELEMETRY_INPUT_PATH") != "smpl"
+        self._reset_port_ok: int | None = None
         self._stdin_tty = False
         self._old_termios = None
         self.shutdown_callback = None
@@ -327,6 +328,7 @@ class RemoteControlService:
         self.right_trigger = 0.0
         self._pico_last_buttons = PicoButtonBits.NONE
         self._pico_last_local_recv_s = 0.0
+        self._pico_right_stick = (0.0, 0.0)
         self._pico_latest_seq: int | None = None
         self._pico_retarget_reset_requested = False
         # B+X held together for 1 s = "close the whole teleop stack" (walking only;
@@ -343,6 +345,7 @@ class RemoteControlService:
             PicoButtonBits.B: -float("inf"),
         }
         self._robot_joystick_last_recv_s = 0.0
+        self._robot_right_stick = (0.0, 0.0)
         self._robot_joystick_vx = 0.0
         self._robot_joystick_vy = 0.0
         self._robot_joystick_vyaw = 0.0
@@ -496,10 +499,10 @@ class RemoteControlService:
     def get_operation_hint(self) -> str:
 
         if self._backend == "pico":
+            reset_hint = "X resets retargeting in Walking, " if self._retarget_reset_enabled else ""
             return (
                 "In Walking, the left stick controls x/y velocity and the "
-                "right "
-                "stick controls yaw; X resets retargeting in Walking, A enters tracking, Y pauses/"
+                f"right stick controls yaw; {reset_hint}A enters tracking, Y pauses/"
                 "resumes reference, and B returns to Walking."
             )
         if self._backend == "joystick-robot":
@@ -583,11 +586,6 @@ class RemoteControlService:
             recv_timeout_ms=int(self.pico_config.recv_timeout_ms),
             recv_hwm=1,
         )
-        self._retarget_reset_publisher = RetargetResetPublisher(
-            self.pico_config.retarget_reset_host,
-            self.pico_config.retarget_reset_port,
-            self.pico_config.retarget_reset_topic,
-        )
 
     def _init_robot_joystick_control(self) -> None:
         pass
@@ -614,6 +612,8 @@ class RemoteControlService:
             self._robot_joystick_vx = vx
             self._robot_joystick_vy = vy
             self._robot_joystick_vyaw = vyaw
+            # SDL reports forward as negative Y, while PICO reports it as positive Y.
+            self._robot_right_stick = (float(state.rx), -float(getattr(state, "ry", 0.0)))
             self._robot_joystick_left_trigger = 1.0 if bool(state.lt) else 0.0
             self._robot_joystick_right_trigger = 1.0 if bool(state.rt) else 0.0
             self._robot_joystick_last_recv_s = recv_s
@@ -660,6 +660,8 @@ class RemoteControlService:
         elif action == "pause":
             self.keyboard_pause_toggle = True
         elif action == "reset_retarget":
+            if not self._retarget_reset_enabled:
+                return
             self._pico_retarget_reset_requested = True
         self._report_key_event(
             {"rl": "A", "exit_rl": "B", "pause": "Y", "reset_retarget": "X"}.get(action, action),
@@ -707,7 +709,8 @@ class RemoteControlService:
         )
         with self._lock:
             rising = PicoButtonBits(int(buttons) & ~int(self._pico_last_buttons))
-            if rising & PicoButtonBits.X and not buttons & PicoButtonBits.B:
+            if (self._retarget_reset_enabled and rising & PicoButtonBits.X
+                    and not buttons & PicoButtonBits.B):
                 self._mark_pico_button_event(
                     PicoButtonBits.X, local_recv_s, "reset_retarget"
                 )
@@ -720,6 +723,7 @@ class RemoteControlService:
             self.left_trigger = left_trigger
             self.right_trigger = right_trigger
             self._pico_walking_target = walking_target
+            self._pico_right_stick = frame.right_axis
             self._track_bx_shutdown_hold(buttons, float(local_recv_s))
             self._pico_last_buttons = buttons
             self._pico_last_local_recv_s = float(local_recv_s)
@@ -1030,35 +1034,22 @@ class RemoteControlService:
 
     def publish_retarget_reset(self) -> None:
 
-        publisher = self._retarget_reset_publisher
-        if publisher is None:
-            raise RuntimeError("PICO retarget reset publisher is not initialized")
-        # REQ/REP: a False here means the worker never acked, so "sent" would be a
-        # lie.  Raising lets the caller log the truth instead of a success line.
-        cached = getattr(self, "_reset_port_ok", None)
-        tried: set[int] = set()
-        order = [cached] if cached else []
-        order += [int(self.pico_config.retarget_reset_port), 5559, 15559]
-        first = True
-        for port in order:
-            if port is None or port in tried:
+        config = self.pico_config
+        ports = (self._reset_port_ok, config.retarget_reset_port, 5559, 15559)
+        for port in dict.fromkeys(ports):
+            if port is None:
                 continue
-            tried.add(int(port))
+            publisher = None
             try:
-                if first:
-                    target = publisher
-                    first = False
-                else:
-                    target = RetargetResetPublisher(
-                        self.pico_config.retarget_reset_host,
-                        int(port),
-                        self.pico_config.retarget_reset_topic,
-                    )
-                ok = target.publish_from_current()
+                publisher = RetargetResetPublisher(config.retarget_reset_host, port, config.retarget_reset_topic)
+                acknowledged = publisher.publish_from_current()
             except Exception:  # noqa: BLE001 - a dead port must not mask the next one
-                ok = False
-            if ok:
-                self._reset_port_ok = int(port)
+                acknowledged = False
+            finally:
+                if publisher is not None:
+                    publisher.close()
+            if acknowledged:
+                self._reset_port_ok = port
                 print(f"[X] retarget reset acked on port {port}", flush=True)
                 return
         raise RuntimeError("retarget reset was not acknowledged by the worker")
@@ -1188,6 +1179,26 @@ class RemoteControlService:
             last_recv_s = self._pico_last_local_recv_s
         return last_recv_s > 0.0 and time.monotonic() - last_recv_s <= self.pico_config.stale_timeout_s
 
+    def get_right_stick(self, *, now_s: float) -> tuple[float, float] | None:
+        """Read right and forward deflection from the current teleop input."""
+        with self._lock:
+            if self._backend == "pico":
+                axis = self._pico_right_stick
+                received = self._pico_last_local_recv_s
+                stale_after = self.pico_config.stale_timeout_s
+                deadzone = self.pico_walking_config.axis_deadzone
+            else:
+                axis = self._robot_right_stick
+                received = self._robot_joystick_last_recv_s
+                stale_after = self.robot_joystick_config.stale_timeout_s
+                deadzone = self.config.control_threshold
+        if received <= 0.0 or not 0.0 <= now_s - received <= stale_after:
+            return None
+        x, y = axis
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        return _rescaled_axis_deadzone(x, deadzone), _rescaled_axis_deadzone(y, deadzone)
+
     def get_pico_walking_velocity_target(
         self,
         *,
@@ -1224,12 +1235,6 @@ class RemoteControlService:
             except Exception as e:
                 print(f"Error closing PICO control subscriber: {e}")
             self._pico_subscriber = None
-        if self._retarget_reset_publisher is not None:
-            try:
-                self._retarget_reset_publisher.close()
-            except Exception as e:
-                print(f"Error closing retarget reset publisher: {e}")
-            self._retarget_reset_publisher = None
         if hasattr(self, "joystick") and getattr(self, "joystick") is not None:
             try:
                 self.joystick.close()

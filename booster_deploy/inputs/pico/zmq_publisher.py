@@ -11,7 +11,7 @@ import uuid
 from .capture import PicoRtCapture, PicoRtCaptureConfig
 from .codecs import encode_pico_control, encode_pico_retarget_input
 from booster_deploy.types.pico_types import PicoControlFrameNs
-from .recording import PicoRecordingControlRouter
+from .recording import PicoCollectionControlRouter, PicoRecordingControlRouter
 from .coordinate import BODY_JOINT_NAMES, INPUT_TO_DEPLOY_MATRIX, INPUT_TO_DEPLOY_QUAT
 from .raw_stream import PICO_RAW_TOPIC, encode_pico_raw
 from booster_deploy.utils.diag_report import below_floor, format_gap, reporter
@@ -36,9 +36,10 @@ class PicoRtZmqPublisherConfig:
     print_interval: int = 300
     input_mode: str = "auto"
     poll_hz: float = 50.0
-    # Mask trigger+X/Y on the robot control topic; the recorder uses raw controls.
+    # Mask both-triggers + X on the robot control topic when recording raw clips.
     control_chord_mask: bool = False
     raw_bind: str | None = None
+    recording_event_bind: str | None = None
 
 
 class PicoControlZmqPublisher:
@@ -98,6 +99,14 @@ class PicoRtZmqPublisher:
         self._retarget_topic = self.config.retarget_topic.encode("utf-8")
         self._control_topic = self.config.control_topic.encode("utf-8")
         self._recording_router = PicoRecordingControlRouter() if self.config.control_chord_mask else None
+        self._collection_router = None
+        self._recording_socket = None
+        if self.config.recording_event_bind:
+            self._collection_router = PicoCollectionControlRouter()
+            self._recording_socket = self._ctx.socket(zmq.PUB)
+            self._recording_socket.setsockopt(zmq.SNDHWM, 32)
+            self._recording_socket.setsockopt(zmq.LINGER, 0)
+            self._recording_socket.bind(self.config.recording_event_bind)
         self._diag = reporter("publisher")
         self._seq_gap_events = 0
         self._raw_socket = None
@@ -297,9 +306,19 @@ class PicoRtZmqPublisher:
             while not self._closed:
                 pico_controller = self._capture.latest_pico_controller()
                 if pico_controller is not None and pico_controller.seq != last_pico_controller_seq:
-                    control = self._recording_router.route(pico_controller) if self._recording_router else pico_controller
+                    control = pico_controller
+                    event = None
+                    if self._collection_router is not None:
+                        control, event = self._collection_router.route(control)
+                    elif self._recording_router is not None:
+                        control = self._recording_router.route(control)
                     self._send_online(self._control_topic, encode_pico_control(control))
                     self._enqueue_raw_control(pico_controller, control)
+                    if event is not None and self._recording_socket is not None:
+                        try:
+                            self._recording_socket.send_string(event, flags=self._zmq.NOBLOCK)
+                        except self._zmq.Again:
+                            logger.warning("PICO recording event dropped: %s", event)
                     last_pico_controller_seq = pico_controller.seq
                     published_pico_controller += 1
                     self._diag.count("ctl")
@@ -408,6 +427,8 @@ class PicoRtZmqPublisher:
         try:
             self._capture.close(close_sdk=not fast, clear_callback=not fast)
         finally:
+            if self._recording_socket is not None:
+                self._recording_socket.close(linger=0)
             if self._raw_thread is not None:
                 self._raw_thread.join(timeout=2.0)
                 if self._raw_thread.is_alive():

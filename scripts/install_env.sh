@@ -27,10 +27,11 @@ while [[ $# -gt 0 ]]; do
         --check-only) check_only=1; shift ;;
         -h|--help)
             cat <<'EOF'
-Usage: bash scripts/install_env.sh [--role host|onboard] [--env-path PATH] [--yes] [--check-only]
+Usage: bash scripts/install_env.sh [--role host|onboard|collector] [--env-path PATH] [--yes] [--check-only]
 Without --role, choose the machine interactively.
 host: teleoperation and simulation on Linux x86_64.
 onboard: teleoperation and simulation on Linux AArch64.
+collector: standalone exporter on Linux x86_64 (default: ~/.venvs/booster_data_collection).
 --yes accepts installation/reuse prompts.
 The onboard installer reuses a synchronized environment and repairs it only
 when locked dependencies or the PICO SDK check fail.
@@ -41,7 +42,7 @@ EOF
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-case "$role" in ""|host|onboard) ;; *) echo "Invalid role: $role" >&2; exit 2 ;; esac
+case "$role" in ""|host|onboard|collector) ;; *) echo "Invalid role: $role" >&2; exit 2 ;; esac
 
 prompt() {
     local message=$1 answer
@@ -171,6 +172,20 @@ if not checked or failures:
     raise SystemExit("\n".join(failures) or "No locked onboard requirements were exported")
 print(f"PASS {checked} installed packages match the onboard lock")
 PY
+}
+
+install_data_environment() {
+    local data_env=$1
+    if [[ -e "$data_env" ]] && ! prompt "Path exists: $data_env. Reuse and synchronize the data exporter environment?"; then
+        echo "Data exporter setup cancelled." >&2
+        return 1
+    fi
+    [[ -f "$data_env/pyvenv.cfg" ]] || uv venv --python 3.12 "$data_env"
+    # Synchronize independently so the exporter does not pull in the robot stack.
+    uv pip sync --python "$data_env/bin/python" "$repo_root/requirements-data-collection.txt"
+    uv pip check --python "$data_env/bin/python"
+    bash "$repo_root/scripts/data_collection/check_env.sh" "$data_env"
+    echo "Data exporter environment ready: $data_env"
 }
 
 check_host_pico_service() {
@@ -334,7 +349,7 @@ fi
 [[ "$(uname -s)" == Linux ]] || { echo "Linux is required." >&2; exit 1; }
 configure_python_index
 case "$role" in
-    host)
+    host|collector)
         [[ "$(uname -m)" == x86_64 ]] || { echo "Host setup requires x86_64." >&2; exit 1; }
         python_bin=3.12
         sync_extra=()
@@ -351,6 +366,11 @@ if (( check_only )); then
     command -v uv >/dev/null || { echo "uv is required for offline environment checks." >&2; exit 1; }
 else
     install_uv
+fi
+if [[ "$role" == collector ]]; then
+    source "$repo_root/scripts/data_collection/env_path.sh"
+    install_data_environment "$(data_environment_path "$requested_env_path")"
+    exit 0
 fi
 if command -v tmux >/dev/null 2>&1; then
     echo "tmux is already installed: $(tmux -V)"
