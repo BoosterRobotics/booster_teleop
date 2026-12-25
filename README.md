@@ -313,7 +313,7 @@ See [Teleoperation Data Collection](docs/EN/data-collection.md) and the
 # GR00T VLA Deployment
 
 The GR00T policy server and the GPU-host console use the companion
-[isaac-gr00t-booster](https://gitee.com/booster_robotics/isaac-gr00t-booster) checkout.
+[isaac-gr00t-booster](https://github.com/BoosterRobotics/Isaac-GR00T-booster) checkout.
 Prepare that repository's GPU environment and a checkpoint trained on
 multimodal 261120 motion tokens. The robot decoder consumes a 64D motion token
 with a 990D robot state. Deployment uses the 261120 direct decoder. The checkpoint

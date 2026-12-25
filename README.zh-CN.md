@@ -275,7 +275,7 @@ bash scripts/start_t2_data_collection_oneclick.sh \
 # GR00T VLA 部署
 
 GR00T 服务端和 GPU 上位机控制台使用配套的
-[isaac-gr00t-booster](https://gitee.com/booster_robotics/isaac-gr00t-booster) 仓库。
+[isaac-gr00t-booster](https://github.com/BoosterRobotics/Isaac-GR00T-booster) 仓库。
 先按该仓库的说明准备 GPU 环境和用 multimodal 261120 motion token 训练的 checkpoint。
 机器人端 decoder 使用 64 维 motion token 和 990 维机器人状态。部署使用 261120 的 direct decoder，
 checkpoint 需要使用同一套 token 表示，即使旧模型的 token 维度相同。
